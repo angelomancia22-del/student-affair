@@ -1,12 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
-import {
-  collection,
-  limit,
-  onSnapshot,
-  orderBy,
-  query,
-  where,
-} from 'firebase/firestore';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   CheckCircle2,
@@ -16,7 +8,7 @@ import {
   MonitorSmartphone,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { apiFetch } from '../lib/api';
 import { formatShortTime, formatTimestamp } from '../lib/export';
 import {
   AuditLogRecord,
@@ -43,95 +35,34 @@ export function AnalyticsDashboard({
 }: {
   onNavigate: (tab: 'complaints' | 'audit' | 'rbac') => void;
 }) {
-  const { firebaseUser, profile, hasPermission, isAdmin, isStaff, isAuditor } = useAuth();
+  const { profile, streamTick, hasPermission, isAdmin, isAuditor } = useAuth();
   const [complaints, setComplaints] = useState<ComplaintRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
   const [sessions, setSessions] = useState<UserSessionRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [hoveredCategory, setHoveredCategory] = useState<string | null>(null);
 
-  const canReadAllComplaints =
-    isAdmin || isStaff || isAuditor || hasPermission('complaints:read_all');
-  const canReadAllAudit =
-    isAdmin || isAuditor || hasPermission('audit_logs:read');
-  const canViewAllSessions =
-    isAdmin || isAuditor || hasPermission('analytics:view');
+  const loadDashboardData = useCallback(async () => {
+    if (!profile) return;
+    try {
+      const [cmpRes, audRes, sesRes] = await Promise.all([
+        apiFetch<{ complaints: ComplaintRecord[] }>('/api/complaints'),
+        apiFetch<{ logs: AuditLogRecord[] }>('/api/audit-logs'),
+        apiFetch<{ sessions: UserSessionRecord[] }>('/api/sessions'),
+      ]);
+      setComplaints(cmpRes.complaints);
+      setAuditLogs(audRes.logs);
+      setSessions(sesRes.sessions);
+    } catch {
+      // Handled gracefully
+    } finally {
+      setLoading(false);
+    }
+  }, [profile]);
 
   useEffect(() => {
-    if (!firebaseUser?.uid || !profile) return;
-    setLoading(true);
-
-    const cmpQuery = canReadAllComplaints
-      ? query(collection(db, 'complaints'), orderBy('createdAt', 'desc'), limit(100))
-      : query(
-          collection(db, 'complaints'),
-          where('authorUid', '==', firebaseUser.uid),
-          orderBy('createdAt', 'desc'),
-          limit(50),
-        );
-
-    const audQuery = canReadAllAudit
-      ? query(collection(db, 'audit_logs'), orderBy('timestamp', 'desc'), limit(40))
-      : query(
-          collection(db, 'audit_logs'),
-          where('actorUid', '==', firebaseUser.uid),
-          orderBy('timestamp', 'desc'),
-          limit(30),
-        );
-
-    const sesQuery = canViewAllSessions
-      ? query(collection(db, 'sessions'), orderBy('lastActivityAt', 'desc'), limit(25))
-      : query(
-          collection(db, 'sessions'),
-          where('uid', '==', firebaseUser.uid),
-          orderBy('lastActivityAt', 'desc'),
-          limit(15),
-        );
-
-    const unsubCmp = onSnapshot(
-      cmpQuery,
-      (snap) => {
-        setComplaints(snap.docs.map((d) => d.data() as ComplaintRecord));
-        setLoading(false);
-      },
-      (err) => {
-        setLoading(false);
-        handleFirestoreError(err, OperationType.LIST, 'complaints');
-      },
-    );
-
-    const unsubAud = onSnapshot(
-      audQuery,
-      (snap) => {
-        setAuditLogs(snap.docs.map((d) => d.data() as AuditLogRecord));
-      },
-      (err) => {
-        handleFirestoreError(err, OperationType.LIST, 'audit_logs');
-      },
-    );
-
-    const unsubSes = onSnapshot(
-      sesQuery,
-      (snap) => {
-        setSessions(snap.docs.map((d) => d.data() as UserSessionRecord));
-      },
-      (err) => {
-        handleFirestoreError(err, OperationType.LIST, 'sessions');
-      },
-    );
-
-    return () => {
-      unsubCmp();
-      unsubAud();
-      unsubSes();
-    };
-  }, [
-    firebaseUser?.uid,
-    profile,
-    canReadAllComplaints,
-    canReadAllAudit,
-    canViewAllSessions,
-  ]);
+    void loadDashboardData();
+  }, [loadDashboardData, streamTick]);
 
   const metrics = useMemo(() => {
     const total = complaints.length;
@@ -226,7 +157,7 @@ export function AnalyticsDashboard({
           <h2 className="font-display text-xl font-bold text-slate-900">
             Real-Time Operations &amp; Activity Monitor
           </h2>
-          <p className="text-sm text-slate-600">
+          <p className="text-sm text-slate-700">
             Live concern telemetry, resolution distribution, active sessions, and audited
             system events.
           </p>
@@ -236,7 +167,7 @@ export function AnalyticsDashboard({
           <button
             type="button"
             onClick={() => onNavigate('complaints')}
-            className="min-h-[38px] px-3.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+            className="min-h-[38px] px-3.5 py-1.5 text-xs font-medium text-slate-700 bg-white/90 border border-slate-200 hover:bg-white rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
           >
             Open Case Queue
           </button>
@@ -540,7 +471,7 @@ export function AnalyticsDashboard({
                 <div key={ses.id} className="px-5 py-3.5 space-y-1">
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <span className="font-mono text-slate-700 truncate max-w-[180px]">
-                      Acct {ses.uid.slice(0, 8)}
+                      Acct {ses.uid.slice(0, 10)}
                     </span>
                     <span
                       className={`font-medium ${

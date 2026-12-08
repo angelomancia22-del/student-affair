@@ -1,15 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import {
-  collection,
-  doc,
-  limit,
-  onSnapshot,
-  orderBy,
-  query,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-} from 'firebase/firestore';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Check,
   Database,
@@ -20,13 +9,11 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { generateSafeId, recordAuditLog } from '../lib/audit';
+import { apiFetch } from '../lib/api';
 import { formatTimestamp } from '../lib/export';
 import {
   ALL_PERMISSIONS,
   AccountStatus,
-  ASSIGNABLE_OFFICES,
   DEFAULT_ROLE_CATALOG,
   PermissionKey,
   RoleDefinition,
@@ -43,7 +30,7 @@ const ROLE_ORDER: RoleId[] = [
 ];
 
 export function AdminRbacConsole() {
-  const { firebaseUser, profile, hasPermission, isAdmin } = useAuth();
+  const { profile, streamTick, hasPermission, isAdmin } = useAuth();
   const [activeSubTab, setActiveSubTab] = useState<'users' | 'matrix'>('users');
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [roleDefs, setRoleDefs] = useState<Record<RoleId, PermissionKey[]>>({
@@ -66,52 +53,36 @@ export function AdminRbacConsole() {
   const canManagePerms = isAdmin || hasPermission('users:manage_permissions');
   const canReadUsers = isAdmin || hasPermission('users:read');
 
-  useEffect(() => {
-    if (!firebaseUser?.uid || !profile || !canReadUsers) {
+  const loadRbacData = useCallback(async () => {
+    if (!profile || !canReadUsers) {
       setLoadingUsers(false);
       return;
     }
+    try {
+      const [uRes, rRes] = await Promise.all([
+        apiFetch<{ users: UserProfile[] }>('/api/admin/users'),
+        apiFetch<{ roles: RoleDefinition[] }>('/api/admin/roles'),
+      ]);
+      setUsers(uRes.users);
+      setRoleDefs((prev) => {
+        const next = { ...prev };
+        rRes.roles.forEach((r) => {
+          if (r.id && Array.isArray(r.permissions)) {
+            next[r.id] = r.permissions;
+          }
+        });
+        return next;
+      });
+    } catch {
+      // Handled gracefully
+    } finally {
+      setLoadingUsers(false);
+    }
+  }, [profile, canReadUsers]);
 
-    const uQuery = query(collection(db, 'users'), orderBy('createdAt', 'desc'), limit(100));
-    const unsubUsers = onSnapshot(
-      uQuery,
-      (snap) => {
-        setUsers(snap.docs.map((d) => d.data() as UserProfile));
-        setLoadingUsers(false);
-      },
-      (err) => {
-        setLoadingUsers(false);
-        handleFirestoreError(err, OperationType.LIST, 'users');
-      },
-    );
-
-    const rQuery = query(collection(db, 'roles'), limit(10));
-    const unsubRoles = onSnapshot(
-      rQuery,
-      (snap) => {
-        if (!snap.empty) {
-          setRoleDefs((prev) => {
-            const next = { ...prev };
-            snap.docs.forEach((d) => {
-              const data = d.data() as RoleDefinition;
-              if (data.id && Array.isArray(data.permissions)) {
-                next[data.id] = data.permissions;
-              }
-            });
-            return next;
-          });
-        }
-      },
-      (err) => {
-        handleFirestoreError(err, OperationType.LIST, 'roles');
-      },
-    );
-
-    return () => {
-      unsubUsers();
-      unsubRoles();
-    };
-  }, [firebaseUser?.uid, profile, canReadUsers]);
+  useEffect(() => {
+    void loadRbacData();
+  }, [loadRbacData, streamTick]);
 
   const permissionGroups = useMemo(() => {
     const groups = new Map<string, typeof ALL_PERMISSIONS>();
@@ -125,63 +96,41 @@ export function AdminRbacConsole() {
 
   const handleRoleChange = async (target: UserProfile, nextRole: RoleId) => {
     if (!profile || !canManageRoles) return;
-    if (target.uid === firebaseUser?.uid) return;
+    if (target.uid === profile.uid) return;
     if (nextRole === 'super_admin' && !isAdmin) return;
 
-    const nextPerms = roleDefs[nextRole] || DEFAULT_ROLE_CATALOG[nextRole].permissions;
-    const prevRole = target.role;
-
     try {
-      await updateDoc(doc(db, 'users', target.uid), {
-        role: nextRole,
-        permissions: nextPerms,
-        updatedAt: serverTimestamp(),
+      await apiFetch(`/api/admin/users/${target.uid}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ role: nextRole }),
       });
-
-      await recordAuditLog({
-        actorRole: profile.role,
-        actionType: 'ROLE_ASSIGNED',
-        resourceType: 'user',
-        resourceId: target.uid,
-        summary: `Assigned role ${DEFAULT_ROLE_CATALOG[nextRole].label} to account ${target.uid.slice(0, 8)}`,
-        previousState: `role=${prevRole}`,
-        newState: `role=${nextRole}; perms=${nextPerms.length}`,
-        severity: nextRole === 'super_admin' ? 'critical' : 'warning',
-      });
-
       setStatusBanner(
         `Updated role for ${target.uid.slice(0, 8)} to ${DEFAULT_ROLE_CATALOG[nextRole].label}.`,
       );
+      await loadRbacData();
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `users/${target.uid}`);
+      setStatusBanner(
+        error instanceof Error ? error.message : 'Unable to update role.',
+      );
     }
   };
 
   const handleStatusToggle = async (target: UserProfile) => {
     if (!profile || !canManageRoles) return;
-    if (target.uid === firebaseUser?.uid) return;
+    if (target.uid === profile.uid) return;
 
     const nextStatus: AccountStatus = target.status === 'active' ? 'suspended' : 'active';
     try {
-      await updateDoc(doc(db, 'users', target.uid), {
-        status: nextStatus,
-        updatedAt: serverTimestamp(),
+      await apiFetch(`/api/admin/users/${target.uid}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: nextStatus }),
       });
-
-      await recordAuditLog({
-        actorRole: profile.role,
-        actionType: 'USER_STATUS_CHANGED',
-        resourceType: 'user',
-        resourceId: target.uid,
-        summary: `Changed account status for ${target.uid.slice(0, 8)} to ${nextStatus}`,
-        previousState: `status=${target.status}`,
-        newState: `status=${nextStatus}`,
-        severity: nextStatus === 'suspended' ? 'critical' : 'warning',
-      });
-
       setStatusBanner(`Account ${target.uid.slice(0, 8)} marked ${nextStatus}.`);
+      await loadRbacData();
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `users/${target.uid}`);
+      setStatusBanner(
+        error instanceof Error ? error.message : 'Unable to update status.',
+      );
     }
   };
 
@@ -202,27 +151,20 @@ export function AdminRbacConsole() {
     setSavingUser(true);
     try {
       const cleanDept = customDept.trim().slice(0, 100) || editingUser.department;
-      await updateDoc(doc(db, 'users', editingUser.uid), {
-        permissions: customPerms,
-        department: cleanDept,
-        updatedAt: serverTimestamp(),
+      await apiFetch(`/api/admin/users/${editingUser.uid}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          permissions: customPerms,
+          department: cleanDept,
+        }),
       });
-
-      await recordAuditLog({
-        actorRole: profile.role,
-        actionType: 'PERMISSION_UPDATED',
-        resourceType: 'user',
-        resourceId: editingUser.uid,
-        summary: `Updated granular permissions (${customPerms.length} keys) for account ${editingUser.uid.slice(0, 8)}`,
-        previousState: `perms=${editingUser.permissions.length}`,
-        newState: `perms=${customPerms.length}; dept=${cleanDept}`,
-        severity: 'warning',
-      });
-
       setStatusBanner(`Saved custom data permissions for ${editingUser.uid.slice(0, 8)}.`);
       setEditingUser(null);
+      await loadRbacData();
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `users/${editingUser.uid}`);
+      setStatusBanner(
+        error instanceof Error ? error.message : 'Unable to save user permissions.',
+      );
     } finally {
       setSavingUser(false);
     }
@@ -240,146 +182,38 @@ export function AdminRbacConsole() {
   };
 
   const saveRoleTemplate = async (roleId: RoleId) => {
-    if (!isAdmin || !firebaseUser?.uid || !profile) return;
+    if (!isAdmin || !profile) return;
     setSavingRole(roleId);
     const catalog = DEFAULT_ROLE_CATALOG[roleId];
     const perms = roleDefs[roleId] || catalog.permissions;
 
     try {
-      await setDoc(doc(db, 'roles', roleId), {
-        id: roleId,
-        label: catalog.label,
-        description: catalog.description,
-        permissions: perms,
-        updatedBy: firebaseUser.uid,
-        updatedAt: serverTimestamp(),
+      await apiFetch(`/api/admin/roles/${roleId}`, {
+        method: 'PUT',
+        body: JSON.stringify({ permissions: perms }),
       });
-
-      await recordAuditLog({
-        actorRole: profile.role,
-        actionType: 'PERMISSION_UPDATED',
-        resourceType: 'role',
-        resourceId: roleId,
-        summary: `Saved ${catalog.label} permission template (${perms.length} permissions)`,
-        newState: `role=${roleId}; count=${perms.length}`,
-        severity: 'warning',
-      });
-
       setStatusBanner(`Saved ${catalog.label} template to database.`);
+      await loadRbacData();
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `roles/${roleId}`);
+      setStatusBanner(
+        error instanceof Error ? error.message : 'Unable to save role template.',
+      );
     } finally {
       setSavingRole(null);
     }
   };
 
   const handleSeedSampleDataset = async () => {
-    if (!isAdmin || !firebaseUser?.uid || !profile || seeding) return;
+    if (!isAdmin || !profile || seeding) return;
     setSeeding(true);
     try {
-      const samples = [
-        {
-          title: 'Laboratory Equipment Calibration & Projector Malfunction in Room 304',
-          description:
-            'Two laboratory workstations and the main overhead projector have been intermittently shutting down during afternoon instruction blocks.',
-          category: 'School Facilities',
-          priority: 'High',
-          status: 'Investigating',
-          assignedOffice: ASSIGNABLE_OFFICES[2],
-          isConfidential: false,
-          resolutionNote: 'Facilities technician assigned for electrical load inspection.',
-        },
-        {
-          title: 'Delayed Transcript Release & Clearance Verification Queue',
-          description:
-            'Online clearance verification has remained in pending state for five business days despite completed department sign-offs.',
-          category: 'Student Services',
-          priority: 'Medium',
-          status: 'Under Review',
-          assignedOffice: ASSIGNABLE_OFFICES[3],
-          isConfidential: false,
-          resolutionNote: '',
-        },
-        {
-          title: 'Course Syllabus Alignment & Assessment Rubric Inquiry',
-          description:
-            'Requesting review of midterm laboratory weightings compared with the published departmental syllabus.',
-          category: 'Academic Activities',
-          priority: 'Medium',
-          status: 'Action Taken',
-          assignedOffice: ASSIGNABLE_OFFICES[1],
-          isConfidential: true,
-          resolutionNote: 'Academic chair issued clarified grading breakdown to section.',
-        },
-        {
-          title: 'Scholarship Stipend Disbursement Schedule Clarification',
-          description:
-            'Students under the institutional grant program have not received updated release dates for the current term.',
-          category: 'Administrative Processes',
-          priority: 'Urgent',
-          status: 'Submitted',
-          assignedOffice: ASSIGNABLE_OFFICES[5],
-          isConfidential: false,
-          resolutionNote: '',
-        },
-        {
-          title: 'Extended Library Quiet Study Zone Hours During Examination Week',
-          description:
-            'Request to extend evening study hall accessibility and reserve power outlets during final assessments.',
-          category: 'Other Campus Matters',
-          priority: 'Low',
-          status: 'Resolved',
-          assignedOffice: ASSIGNABLE_OFFICES[0],
-          isConfidential: false,
-          resolutionNote: 'Approved extended study hours from 07:00 to 21:00 during finals.',
-        },
-      ] as const;
-
-      for (let i = 0; i < samples.length; i++) {
-        const s = samples[i];
-        const id = generateSafeId(`cmp_seed_${i}`);
-        const refCode = `SAS-2026-${3100 + i}`;
-        await setDoc(doc(db, 'complaints', id), {
-          id,
-          referenceCode: refCode,
-          authorUid: firebaseUser.uid,
-          authorEmailMasked: `st***@campus.edu`,
-          title: s.title,
-          description: s.description,
-          category: s.category,
-          priority: s.priority,
-          status: s.status,
-          isConfidential: s.isConfidential,
-          assignedOffice: s.assignedOffice,
-          ...(s.resolutionNote ? { resolutionNote: s.resolutionNote } : {}),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-
-      for (const r of ROLE_ORDER) {
-        await setDoc(doc(db, 'roles', r), {
-          id: r,
-          label: DEFAULT_ROLE_CATALOG[r].label,
-          description: DEFAULT_ROLE_CATALOG[r].description,
-          permissions: roleDefs[r] || DEFAULT_ROLE_CATALOG[r].permissions,
-          updatedBy: firebaseUser.uid,
-          updatedAt: serverTimestamp(),
-        });
-      }
-
-      await recordAuditLog({
-        actorRole: profile.role,
-        actionType: 'COMPLAINT_CREATED',
-        resourceType: 'complaint',
-        resourceId: 'sample_dataset_batch',
-        summary: 'Initialized 5 baseline concern records and 5 RBAC role templates',
-        severity: 'info',
-      });
-
-      setStatusBanner('Initialized baseline concern records and RBAC role templates.');
+      await apiFetch('/api/admin/seed', { method: 'POST' });
+      setStatusBanner('Initialized baseline concern records for testing.');
+      await loadRbacData();
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, 'complaints/seed');
+      setStatusBanner(
+        error instanceof Error ? error.message : 'Unable to initialize sample records.',
+      );
     } finally {
       setSeeding(false);
     }
@@ -407,7 +241,7 @@ export function AdminRbacConsole() {
           <h2 className="font-display text-xl font-bold text-slate-900">
             Role-Based Access Control &amp; Permissions
           </h2>
-          <p className="text-sm text-slate-600">
+          <p className="text-sm text-slate-700">
             Manage user roles, enforce least-privilege data permissions, and audit every
             governance change.
           </p>
@@ -419,7 +253,7 @@ export function AdminRbacConsole() {
               type="button"
               onClick={handleSeedSampleDataset}
               disabled={seeding}
-              className="min-h-[38px] inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 disabled:opacity-60 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[38px] inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-medium text-slate-700 bg-white/90 border border-slate-200 hover:bg-white disabled:opacity-60 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Database className="w-3.5 h-3.5" />
               {seeding ? 'Initializing...' : 'Initialize Sample Records'}
@@ -498,7 +332,7 @@ export function AdminRbacConsole() {
                   </thead>
                   <tbody className="divide-y divide-slate-200 text-sm">
                     {users.map((u) => {
-                      const isSelf = u.uid === firebaseUser?.uid;
+                      const isSelf = u.uid === profile?.uid;
                       return (
                         <tr key={u.uid} className="hover:bg-slate-50">
                           <td className="py-3 px-4">
@@ -589,7 +423,7 @@ export function AdminRbacConsole() {
               {/* Mobile User Cards */}
               <div className="md:hidden divide-y divide-slate-200">
                 {users.map((u) => {
-                  const isSelf = u.uid === firebaseUser?.uid;
+                  const isSelf = u.uid === profile?.uid;
                   return (
                     <div key={u.uid} className="p-4 space-y-3">
                       <div className="flex items-start justify-between gap-2">
@@ -764,7 +598,7 @@ export function AdminRbacConsole() {
       {/* User Custom Permissions Drawer Modal */}
       {editingUser && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-xl max-h-[90vh] overflow-y-auto p-6 space-y-5">
+          <div className="bg-white/95 backdrop-blur-md border border-slate-200 rounded-xl w-full max-w-xl max-h-[90vh] overflow-y-auto p-6 space-y-5">
             <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-4">
               <div className="space-y-1">
                 <div className="flex items-center gap-2 text-xs text-slate-500">

@@ -3,14 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
-import {
-  collection,
-  limit,
-  onSnapshot,
-  query,
-  where,
-} from 'firebase/firestore';
+import { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   Bell,
@@ -32,8 +25,8 @@ import { NotificationsView } from './components/NotificationsView';
 import { AdminRbacConsole } from './components/AdminRbacConsole';
 import { AuditLogsView } from './components/AuditLogsView';
 import { SystemBackground } from './components/SystemBackground';
-import { db, handleFirestoreError, OperationType } from './lib/firebase';
-import { DEFAULT_ROLE_CATALOG } from './types/rbac';
+import { apiFetch } from './lib/api';
+import { DEFAULT_ROLE_CATALOG, NotificationRecord } from './types/rbac';
 
 type NavTab = 'analytics' | 'complaints' | 'notifications' | 'audit' | 'rbac';
 
@@ -47,9 +40,9 @@ const TAB_TITLES: Record<NavTab, string> = {
 
 function WorkspaceShell() {
   const {
-    firebaseUser,
     profile,
     authReady,
+    streamTick,
     signOut,
     signingOut,
     hasPermission,
@@ -60,28 +53,22 @@ function WorkspaceShell() {
   const [openCreateConcern, setOpenCreateConcern] = useState(false);
   const [unreadNotifications, setUnreadNotifications] = useState(0);
 
+  const loadUnreadCount = useCallback(async () => {
+    if (!profile) return;
+    try {
+      const data = await apiFetch<{ notifications: NotificationRecord[] }>(
+        '/api/notifications',
+      );
+      setUnreadNotifications(data.notifications.filter((n) => !n.isRead).length);
+    } catch {
+      // Handled by auth context if token expired
+    }
+  }, [profile]);
+
   useEffect(() => {
-    if (!authReady || !firebaseUser?.uid || !profile) return;
-
-    const q = query(
-      collection(db, 'notifications'),
-      where('recipientUid', '==', firebaseUser.uid),
-      where('isRead', '==', false),
-      limit(50),
-    );
-
-    const unsubscribe = onSnapshot(
-      q,
-      (snap) => {
-        setUnreadNotifications(snap.size);
-      },
-      (err) => {
-        handleFirestoreError(err, OperationType.LIST, 'notifications');
-      },
-    );
-
-    return () => unsubscribe();
-  }, [authReady, firebaseUser?.uid, profile]);
+    if (!authReady || !profile) return;
+    void loadUnreadCount();
+  }, [authReady, profile, streamTick, loadUnreadCount]);
 
   if (!authReady) {
     return (
@@ -95,11 +82,11 @@ function WorkspaceShell() {
     );
   }
 
-  if (!firebaseUser || !firebaseUser.emailVerified) {
+  if (!profile) {
     return <LoginView />;
   }
 
-  if (profile && profile.status === 'suspended') {
+  if (profile.status === 'suspended') {
     return (
       <div className="relative min-h-screen flex items-center justify-center p-6">
         <div className="max-w-md w-full bg-white/92 backdrop-blur-md border border-slate-200 rounded-xl p-6 space-y-4">
@@ -241,13 +228,11 @@ function WorkspaceShell() {
       <div className="p-4 border-t border-slate-200 space-y-3 shrink-0">
         <div className="space-y-0.5">
           <p className="text-xs font-semibold text-slate-900 truncate">
-            {profile ? DEFAULT_ROLE_CATALOG[profile.role]?.label : 'Loading Role...'}
+            {DEFAULT_ROLE_CATALOG[profile.role]?.label || profile.role}
           </p>
-          <p className="text-xs text-slate-500 truncate">
-            {firebaseUser.email}
-          </p>
+          <p className="text-xs text-slate-500 truncate">{profile.email}</p>
           <p className="font-mono text-[11px] text-slate-400 truncate">
-            {profile?.department || 'Verified Session'}
+            {profile.department}
           </p>
         </div>
 

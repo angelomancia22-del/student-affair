@@ -4,53 +4,36 @@ import React, {
   useContext,
   useEffect,
   useMemo,
-  useRef,
   useState,
 } from 'react';
-import {
-  onAuthStateChanged,
-  signInWithPopup,
-  signOut as firebaseSignOut,
-  User,
-} from 'firebase/auth';
-import {
-  doc,
-  getDoc,
-  onSnapshot,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-} from 'firebase/firestore';
-import {
-  auth,
-  db,
-  googleProvider,
-  handleFirestoreError,
-  OperationType,
-} from '../lib/firebase';
-import {
-  generateSafeId,
-  getDeviceSummary,
-  recordAuditLog,
-} from '../lib/audit';
-import {
-  BOOTSTRAPPED_ADMIN_EMAIL,
-  DEFAULT_ROLE_CATALOG,
-  PermissionKey,
-  RoleId,
-  UserProfile,
-} from '../types/rbac';
+import { apiFetch, setAuthToken, subscribeToStream } from '../lib/api';
+import { PermissionKey, UserProfile } from '../types/rbac';
+
+interface BootstrapStatus {
+  adminClaimed: boolean;
+  envPasscodeConfigured: boolean;
+}
+
+interface AuthResponse {
+  token: string;
+  sessionId: string;
+  user: UserProfile;
+}
 
 interface AuthContextValue {
-  firebaseUser: User | null;
   profile: UserProfile | null;
   authReady: boolean;
+  bootstrapStatus: BootstrapStatus;
   signingIn: boolean;
   signingOut: boolean;
   authError: string | null;
   sessionId: string | null;
-  signIn: () => Promise<void>;
+  streamTick: number;
+  signIn: (email: string, password: string) => Promise<void>;
+  register: (email: string, password: string, department: string) => Promise<void>;
+  bootstrapAdmin: (email: string, password: string, department: string) => Promise<void>;
   signOut: () => Promise<void>;
+  clearAuthError: () => void;
   hasPermission: (perm: PermissionKey) => boolean;
   isAdmin: boolean;
   isStaff: boolean;
@@ -60,194 +43,146 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [bootstrapStatus, setBootstrapStatus] = useState<BootstrapStatus>({
+    adminClaimed: true,
+    envPasscodeConfigured: false,
+  });
   const [signingIn, setSigningIn] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
-  const activeSessionRef = useRef<string | null>(null);
-  const loginLoggedForUidRef = useRef<string | null>(null);
+  const [streamTick, setStreamTick] = useState(0);
 
-  const ensureUserProfileAndSession = useCallback(async (user: User, isExplicitLogin: boolean) => {
-    const userPath = `users/${user.uid}`;
-    const userRef = doc(db, 'users', user.uid);
-
-    let resolvedRole: RoleId = 'student';
+  const loadBootstrapStatus = useCallback(async () => {
     try {
-      const snap = await getDoc(userRef);
-      const isBootstrap =
-        user.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase() &&
-        user.emailVerified;
-
-      if (!snap.exists()) {
-        resolvedRole = isBootstrap ? 'super_admin' : 'student';
-        const defaultPerms = DEFAULT_ROLE_CATALOG[resolvedRole].permissions;
-        await setDoc(userRef, {
-          uid: user.uid,
-          email: user.email || `${user.uid}@portal.edu`,
-          role: resolvedRole,
-          permissions: defaultPerms,
-          status: 'active',
-          department: isBootstrap ? 'System Governance' : 'General Student Body',
-          lastLoginAt: serverTimestamp(),
-          lastActiveAt: serverTimestamp(),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        const existingData = snap.data() as UserProfile;
-        resolvedRole = existingData.role || 'student';
-        if (isExplicitLogin) {
-          await updateDoc(userRef, {
-            lastLoginAt: serverTimestamp(),
-            lastActiveAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        }
-      }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, userPath);
-    }
-
-    if (isExplicitLogin || !activeSessionRef.current) {
-      const sid = generateSafeId('ses');
-      activeSessionRef.current = sid;
-      setSessionId(sid);
-      try {
-        await setDoc(doc(db, 'sessions', sid), {
-          id: sid,
-          uid: user.uid,
-          role: resolvedRole,
-          status: 'online',
-          deviceSummary: getDeviceSummary(),
-          loginAt: serverTimestamp(),
-          lastActivityAt: serverTimestamp(),
-        });
-      } catch (error) {
-        handleFirestoreError(error, OperationType.CREATE, `sessions/${sid}`);
-      }
-
-      if (loginLoggedForUidRef.current !== `${user.uid}:${sid}`) {
-        loginLoggedForUidRef.current = `${user.uid}:${sid}`;
-        await recordAuditLog({
-          actorRole: resolvedRole,
-          actionType: 'AUTH_LOGIN',
-          resourceType: 'auth',
-          resourceId: sid,
-          summary: `Authenticated session established (${getDeviceSummary()})`,
-          newState: `role=${resolvedRole}; status=online`,
-          severity: 'info',
-        });
-      }
+      const status = await apiFetch<BootstrapStatus>('/api/auth/bootstrap-status');
+      setBootstrapStatus(status);
+    } catch {
+      // Keep safe defaults
+    } finally {
+      setAuthReady(true);
     }
   }, []);
 
   useEffect(() => {
-    const unsubscribeAuth = onAuthStateChanged(auth, async (user) => {
-      setFirebaseUser(user);
-      if (!user) {
-        setProfile(null);
-        activeSessionRef.current = null;
-        setSessionId(null);
-        loginLoggedForUidRef.current = null;
-        setAuthReady(true);
-        return;
-      }
+    void loadBootstrapStatus();
+  }, [loadBootstrapStatus]);
 
-      if (!user.emailVerified) {
-        setAuthError('A verified email address is required to access the system.');
-        setAuthReady(true);
-        return;
-      }
+  const handleSessionExpired = useCallback(() => {
+    setAuthToken(null);
+    setProfile(null);
+    setSessionId(null);
+    setAuthError('Your session was closed or expired. Please sign in again.');
+  }, []);
 
-      setAuthError(null);
-      try {
-        await ensureUserProfileAndSession(user, false);
-      } catch (err) {
-        console.error(err);
-      } finally {
-        setAuthReady(true);
-      }
-    });
-
-    return () => unsubscribeAuth();
-  }, [ensureUserProfileAndSession]);
-
+  // Subscribe to SSE live events while authenticated
   useEffect(() => {
-    if (!authReady || !firebaseUser?.uid || !firebaseUser.emailVerified) return;
+    if (!profile || !sessionId) return;
 
-    const uid = firebaseUser.uid;
-    const profilePath = `users/${uid}`;
-    const unsubscribeProfile = onSnapshot(
-      doc(db, 'users', uid),
-      (snapshot) => {
-        if (snapshot.exists()) {
-          setProfile(snapshot.data() as UserProfile);
+    const unsubscribe = subscribeToStream(
+      (topic) => {
+        setStreamTick((t) => t + 1);
+        if (topic === 'users') {
+          apiFetch<{ user: UserProfile; sessionId: string }>('/api/auth/me')
+            .then((data) => {
+              setProfile(data.user);
+            })
+            .catch(() => {
+              handleSessionExpired();
+            });
         }
       },
-      (error) => {
-        handleFirestoreError(error, OperationType.GET, profilePath);
-      },
+      handleSessionExpired,
     );
 
-    return () => unsubscribeProfile();
-  }, [authReady, firebaseUser]);
+    return () => unsubscribe();
+  }, [profile?.uid, sessionId, handleSessionExpired]);
 
-  const signIn = useCallback(async () => {
+  const signIn = useCallback(async (email: string, password: string) => {
     setSigningIn(true);
     setAuthError(null);
     try {
-      const cred = await signInWithPopup(auth, googleProvider);
-      if (cred.user && cred.user.emailVerified) {
-        await ensureUserProfileAndSession(cred.user, true);
-      }
+      const res = await apiFetch<AuthResponse>('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ email, password }),
+      });
+      setAuthToken(res.token);
+      setSessionId(res.sessionId);
+      setProfile(res.user);
     } catch (error) {
-      const msg =
-        error instanceof Error ? error.message : 'Authentication could not be completed.';
-      if (!msg.includes('popup-closed-by-user')) {
-        setAuthError(msg);
-      }
+      setAuthError(error instanceof Error ? error.message : 'Sign-in failed.');
     } finally {
       setSigningIn(false);
     }
-  }, [ensureUserProfileAndSession]);
+  }, []);
+
+  const register = useCallback(
+    async (email: string, password: string, department: string) => {
+      setSigningIn(true);
+      setAuthError(null);
+      try {
+        const res = await apiFetch<AuthResponse>('/api/auth/register', {
+          method: 'POST',
+          body: JSON.stringify({ email, password, department }),
+        });
+        setAuthToken(res.token);
+        setSessionId(res.sessionId);
+        setProfile(res.user);
+      } catch (error) {
+        setAuthError(
+          error instanceof Error ? error.message : 'Account registration failed.',
+        );
+      } finally {
+        setSigningIn(false);
+      }
+    },
+    [],
+  );
+
+  const bootstrapAdmin = useCallback(
+    async (email: string, password: string, department: string) => {
+      setSigningIn(true);
+      setAuthError(null);
+      try {
+        const res = await apiFetch<AuthResponse>('/api/auth/bootstrap-admin', {
+          method: 'POST',
+          body: JSON.stringify({ email, password, department }),
+        });
+        setAuthToken(res.token);
+        setSessionId(res.sessionId);
+        setProfile(res.user);
+        setBootstrapStatus({ adminClaimed: true, envPasscodeConfigured: false });
+      } catch (error) {
+        setAuthError(
+          error instanceof Error
+            ? error.message
+            : 'Administrator setup could not be completed.',
+        );
+        void loadBootstrapStatus();
+      } finally {
+        setSigningIn(false);
+      }
+    },
+    [loadBootstrapStatus],
+  );
 
   const signOut = useCallback(async () => {
     if (signingOut) return;
     setSigningOut(true);
-    const currentRole: RoleId = profile?.role || 'student';
-    const currentSid = activeSessionRef.current;
-
     try {
-      if (auth.currentUser && currentSid) {
-        await updateDoc(doc(db, 'sessions', currentSid), {
-          status: 'logged_out',
-          lastActivityAt: serverTimestamp(),
-          logoutAt: serverTimestamp(),
-        }).catch(() => undefined);
-
-        await recordAuditLog({
-          actorRole: currentRole,
-          actionType: 'AUTH_LOGOUT',
-          resourceType: 'auth',
-          resourceId: currentSid,
-          summary: 'User initiated security sign-out and closed active session',
-          previousState: 'status=online',
-          newState: 'status=logged_out',
-          severity: 'info',
-        }).catch(() => undefined);
-      }
+      await apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
     } finally {
-      activeSessionRef.current = null;
+      setAuthToken(null);
       setSessionId(null);
-      loginLoggedForUidRef.current = null;
-      await firebaseSignOut(auth);
       setProfile(null);
       setSigningOut(false);
+      void loadBootstrapStatus();
     }
-  }, [profile?.role, signingOut]);
+  }, [signingOut, loadBootstrapStatus]);
+
+  const clearAuthError = useCallback(() => setAuthError(null), []);
 
   const hasPermission = useCallback(
     (perm: PermissionKey) => {
@@ -285,30 +220,38 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const value = useMemo<AuthContextValue>(
     () => ({
-      firebaseUser,
       profile,
       authReady,
+      bootstrapStatus,
       signingIn,
       signingOut,
       authError,
       sessionId,
+      streamTick,
       signIn,
+      register,
+      bootstrapAdmin,
       signOut,
+      clearAuthError,
       hasPermission,
       isAdmin,
       isStaff,
       isAuditor,
     }),
     [
-      firebaseUser,
       profile,
       authReady,
+      bootstrapStatus,
       signingIn,
       signingOut,
       authError,
       sessionId,
+      streamTick,
       signIn,
+      register,
+      bootstrapAdmin,
       signOut,
+      clearAuthError,
       hasPermission,
       isAdmin,
       isStaff,

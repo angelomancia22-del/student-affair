@@ -1,61 +1,43 @@
-import { useEffect, useState } from 'react';
-import {
-  collection,
-  limit,
-  onSnapshot,
-  orderBy,
-  query,
-  serverTimestamp,
-  updateDoc,
-  doc,
-  where,
-} from 'firebase/firestore';
+import { useCallback, useEffect, useState } from 'react';
 import { Bell, CheckCheck, CircleCheck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { apiFetch } from '../lib/api';
 import { formatTimestamp } from '../lib/export';
 import { NotificationRecord } from '../types/rbac';
 
 export function NotificationsView() {
-  const { firebaseUser, profile } = useAuth();
+  const { profile, streamTick } = useAuth();
   const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
   const [loading, setLoading] = useState(true);
 
+  const loadNotifications = useCallback(async () => {
+    if (!profile) return;
+    try {
+      const res = await apiFetch<{ notifications: NotificationRecord[] }>(
+        '/api/notifications',
+      );
+      setNotifications(res.notifications);
+    } catch {
+      // ignore
+    } finally {
+      setLoading(false);
+    }
+  }, [profile]);
+
   useEffect(() => {
-    if (!firebaseUser?.uid || !profile) return;
-
-    const q = query(
-      collection(db, 'notifications'),
-      where('recipientUid', '==', firebaseUser.uid),
-      orderBy('createdAt', 'desc'),
-      limit(50),
-    );
-
-    const unsubscribe = onSnapshot(
-      q,
-      (snapshot) => {
-        setNotifications(snapshot.docs.map((d) => d.data() as NotificationRecord));
-        setLoading(false);
-      },
-      (error) => {
-        setLoading(false);
-        handleFirestoreError(error, OperationType.LIST, 'notifications');
-      },
-    );
-
-    return () => unsubscribe();
-  }, [firebaseUser?.uid, profile]);
+    void loadNotifications();
+  }, [loadNotifications, streamTick]);
 
   const markAsRead = async (n: NotificationRecord) => {
     if (n.isRead) return;
-    try {
-      await updateDoc(doc(db, 'notifications', n.id), {
-        isRead: true,
-        readAt: serverTimestamp(),
-      });
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `notifications/${n.id}`);
-    }
+    await apiFetch(`/api/notifications/${n.id}/read`, { method: 'PATCH' });
+    setNotifications((prev) =>
+      prev.map((item) =>
+        item.id === n.id
+          ? { ...item, isRead: true, readAt: new Date().toISOString() }
+          : item,
+      ),
+    );
   };
 
   const unreadCount = notifications.filter((n) => !n.isRead).length;
@@ -67,11 +49,11 @@ export function NotificationsView() {
           <h2 className="font-display text-xl font-bold text-slate-900">
             Status Notifications
           </h2>
-          <p className="text-sm text-slate-600">
+          <p className="text-sm text-slate-700">
             Automated alerts delivered when your submitted concerns are reviewed or updated.
           </p>
         </div>
-        <div className="text-xs font-medium text-slate-600 tabular-nums">
+        <div className="text-xs font-medium text-slate-700 tabular-nums">
           {unreadCount} unread updates
         </div>
       </div>
@@ -99,7 +81,7 @@ export function NotificationsView() {
               <div
                 key={n.id}
                 className={`p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
-                  n.isRead ? 'bg-white' : 'bg-blue-50/40'
+                  n.isRead ? 'bg-white/60' : 'bg-blue-50/50'
                 }`}
               >
                 <div className="space-y-1">

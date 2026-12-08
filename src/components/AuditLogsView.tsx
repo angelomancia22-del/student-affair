@@ -1,16 +1,7 @@
-import { Fragment, useEffect, useMemo, useState } from 'react';
-import {
-  collection,
-  limit,
-  onSnapshot,
-  orderBy,
-  query,
-  where,
-} from 'firebase/firestore';
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { Download, FileJson, Search, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { recordAuditLog } from '../lib/audit';
+import { apiFetch } from '../lib/api';
 import {
   exportAuditLogsCsv,
   exportAuditLogsJson,
@@ -34,7 +25,7 @@ function severityLabelStyle(sev: AuditSeverity): string {
 }
 
 export function AuditLogsView() {
-  const { firebaseUser, profile, hasPermission, isAdmin, isAuditor } = useAuth();
+  const { profile, streamTick, hasPermission, isAdmin, isAuditor } = useAuth();
   const [logs, setLogs] = useState<AuditLogRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
@@ -45,33 +36,21 @@ export function AuditLogsView() {
   const canReadAll = isAdmin || isAuditor || hasPermission('audit_logs:read');
   const canExport = isAdmin || isAuditor || hasPermission('audit_logs:export');
 
+  const loadLogs = useCallback(async () => {
+    if (!profile) return;
+    try {
+      const res = await apiFetch<{ logs: AuditLogRecord[] }>('/api/audit-logs');
+      setLogs(res.logs);
+    } catch {
+      // Handled gracefully
+    } finally {
+      setLoading(false);
+    }
+  }, [profile]);
+
   useEffect(() => {
-    if (!firebaseUser?.uid || !profile) return;
-    setLoading(true);
-
-    const q = canReadAll
-      ? query(collection(db, 'audit_logs'), orderBy('timestamp', 'desc'), limit(100))
-      : query(
-          collection(db, 'audit_logs'),
-          where('actorUid', '==', firebaseUser.uid),
-          orderBy('timestamp', 'desc'),
-          limit(50),
-        );
-
-    const unsubscribe = onSnapshot(
-      q,
-      (snap) => {
-        setLogs(snap.docs.map((d) => d.data() as AuditLogRecord));
-        setLoading(false);
-      },
-      (err) => {
-        setLoading(false);
-        handleFirestoreError(err, OperationType.LIST, 'audit_logs');
-      },
-    );
-
-    return () => unsubscribe();
-  }, [firebaseUser?.uid, profile, canReadAll]);
+    void loadLogs();
+  }, [loadLogs, streamTick]);
 
   const filteredLogs = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -91,27 +70,25 @@ export function AuditLogsView() {
   const handleExportCsv = async () => {
     if (!profile) return;
     exportAuditLogsCsv(filteredLogs);
-    await recordAuditLog({
-      actorRole: profile.role,
-      actionType: 'REPORT_EXPORTED',
-      resourceType: 'report',
-      resourceId: 'audit_csv',
-      summary: `Exported CSV compliance archive (${filteredLogs.length} audit entries)`,
-      severity: 'info',
-    });
+    await apiFetch('/api/audit-logs/export-event', {
+      method: 'POST',
+      body: JSON.stringify({
+        resourceId: 'audit_csv',
+        summary: `Exported CSV compliance archive (${filteredLogs.length} audit entries)`,
+      }),
+    }).catch(() => undefined);
   };
 
   const handleExportJson = async () => {
     if (!profile) return;
     exportAuditLogsJson(filteredLogs);
-    await recordAuditLog({
-      actorRole: profile.role,
-      actionType: 'REPORT_EXPORTED',
-      resourceType: 'report',
-      resourceId: 'audit_json',
-      summary: `Exported JSON compliance archive (${filteredLogs.length} audit entries)`,
-      severity: 'info',
-    });
+    await apiFetch('/api/audit-logs/export-event', {
+      method: 'POST',
+      body: JSON.stringify({
+        resourceId: 'audit_json',
+        summary: `Exported JSON compliance archive (${filteredLogs.length} audit entries)`,
+      }),
+    }).catch(() => undefined);
   };
 
   return (
@@ -122,7 +99,7 @@ export function AuditLogsView() {
           <h2 className="font-display text-xl font-bold text-slate-900">
             {canReadAll ? 'System Compliance & Audit Trail' : 'My Session Activity Trail'}
           </h2>
-          <p className="text-sm text-slate-600">
+          <p className="text-sm text-slate-700">
             Append-only, tamper-resistant log of authentication, role assignments,
             permission updates, and record actions.
           </p>
@@ -133,7 +110,7 @@ export function AuditLogsView() {
             <button
               type="button"
               onClick={handleExportCsv}
-              className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-slate-700 bg-white/90 border border-slate-200 hover:bg-white rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               Export CSV
@@ -141,7 +118,7 @@ export function AuditLogsView() {
             <button
               type="button"
               onClick={handleExportJson}
-              className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-slate-700 bg-white/90 border border-slate-200 hover:bg-white rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
             >
               <FileJson className="w-3.5 h-3.5" />
               Export JSON

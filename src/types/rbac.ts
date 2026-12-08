@@ -1,5 +1,3 @@
-import { Timestamp } from 'firebase/firestore';
-
 export type RoleId =
   | 'student'
   | 'faculty_reviewer'
@@ -45,6 +43,7 @@ export type ComplaintStatus =
 export type AuditActionType =
   | 'AUTH_LOGIN'
   | 'AUTH_LOGOUT'
+  | 'AUTH_REGISTER'
   | 'COMPLAINT_CREATED'
   | 'COMPLAINT_UPDATED'
   | 'COMPLAINT_STATUS_CHANGED'
@@ -53,8 +52,7 @@ export type AuditActionType =
   | 'PERMISSION_UPDATED'
   | 'USER_STATUS_CHANGED'
   | 'REPORT_EXPORTED'
-  | 'NOTIFICATION_READ'
-  | 'SESSION_HEARTBEAT';
+  | 'NOTIFICATION_READ';
 
 export type AuditResourceType =
   | 'auth'
@@ -74,10 +72,10 @@ export interface UserProfile {
   permissions: PermissionKey[];
   status: AccountStatus;
   department: string;
-  lastLoginAt?: Timestamp | null;
-  lastActiveAt?: Timestamp | null;
-  createdAt: Timestamp;
-  updatedAt: Timestamp;
+  lastLoginAt?: string | null;
+  lastActiveAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface RoleDefinition {
@@ -86,7 +84,7 @@ export interface RoleDefinition {
   description: string;
   permissions: PermissionKey[];
   updatedBy: string;
-  updatedAt: Timestamp;
+  updatedAt: string;
 }
 
 export interface ComplaintRecord {
@@ -101,10 +99,10 @@ export interface ComplaintRecord {
   status: ComplaintStatus;
   isConfidential: boolean;
   assignedOffice: string;
-  assignedToUid?: string;
-  resolutionNote?: string;
-  createdAt: Timestamp;
-  updatedAt: Timestamp;
+  assignedToUid?: string | null;
+  resolutionNote?: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface AuditLogRecord {
@@ -115,11 +113,11 @@ export interface AuditLogRecord {
   resourceType: AuditResourceType;
   resourceId: string;
   summary: string;
-  previousState?: string;
-  newState?: string;
+  previousState?: string | null;
+  newState?: string | null;
   severity: AuditSeverity;
-  userAgent?: string;
-  timestamp: Timestamp;
+  userAgent?: string | null;
+  timestamp: string;
 }
 
 export interface NotificationRecord {
@@ -130,8 +128,8 @@ export interface NotificationRecord {
   title: string;
   message: string;
   isRead: boolean;
-  createdAt: Timestamp;
-  readAt?: Timestamp | null;
+  createdAt: string;
+  readAt?: string | null;
 }
 
 export interface UserSessionRecord {
@@ -140,15 +138,19 @@ export interface UserSessionRecord {
   role: RoleId;
   status: 'online' | 'logged_out';
   deviceSummary: string;
-  loginAt: Timestamp;
-  lastActivityAt: Timestamp;
-  logoutAt?: Timestamp | null;
+  loginAt: string;
+  lastActivityAt: string;
+  logoutAt?: string | null;
 }
 
 export const ALL_PERMISSIONS: {
   key: PermissionKey;
   label: string;
-  group: 'Concerns & Records' | 'Users & Access Control' | 'Audit & Compliance' | 'Analytics & Alerts';
+  group:
+    | 'Concerns & Records'
+    | 'Users & Access Control'
+    | 'Audit & Compliance'
+    | 'Analytics & Alerts';
   description: string;
 }[] = [
   {
@@ -323,5 +325,3 @@ export const ASSIGNABLE_OFFICES: string[] = [
   'Guidance & Counseling Unit',
   'Administrative & Finance Office',
 ];
-
-export const BOOTSTRAPPED_ADMIN_EMAIL = 'angelomancia22@gmail.com';

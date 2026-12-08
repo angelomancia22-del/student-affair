@@ -1,17 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import {
-  collection,
-  deleteDoc,
-  doc,
-  limit,
-  onSnapshot,
-  orderBy,
-  query,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-  where,
-} from 'firebase/firestore';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Download,
   FilePlus2,
@@ -25,13 +12,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import {
-  clampText,
-  generateSafeId,
-  maskEmailAddress,
-  recordAuditLog,
-} from '../lib/audit';
+import { apiFetch } from '../lib/api';
 import { exportComplaintsCsv, formatTimestamp } from '../lib/export';
 import {
   ASSIGNABLE_OFFICES,
@@ -77,7 +58,7 @@ export function ComplaintsModule({
   initialOpenCreate?: boolean;
   onCloseInitialCreate?: () => void;
 }) {
-  const { firebaseUser, profile, hasPermission, isAdmin, isStaff, isAuditor } = useAuth();
+  const { profile, streamTick, hasPermission, isAdmin, isStaff, isAuditor } = useAuth();
   const [complaints, setComplaints] = useState<ComplaintRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
@@ -121,35 +102,21 @@ export function ComplaintsModule({
   const canExport =
     isAdmin || isStaff || isAuditor || hasPermission('reports:generate');
 
+  const loadComplaints = useCallback(async () => {
+    if (!profile) return;
+    try {
+      const res = await apiFetch<{ complaints: ComplaintRecord[] }>('/api/complaints');
+      setComplaints(res.complaints);
+    } catch {
+      // Handled gracefully
+    } finally {
+      setLoading(false);
+    }
+  }, [profile]);
+
   useEffect(() => {
-    if (!firebaseUser?.uid || !profile) return;
-
-    setLoading(true);
-    const colRef = collection(db, 'complaints');
-    const q = canReadAll
-      ? query(colRef, orderBy('createdAt', 'desc'), limit(100))
-      : query(
-          colRef,
-          where('authorUid', '==', firebaseUser.uid),
-          orderBy('createdAt', 'desc'),
-          limit(100),
-        );
-
-    const unsubscribe = onSnapshot(
-      q,
-      (snapshot) => {
-        const list = snapshot.docs.map((d) => d.data() as ComplaintRecord);
-        setComplaints(list);
-        setLoading(false);
-      },
-      (error) => {
-        setLoading(false);
-        handleFirestoreError(error, OperationType.LIST, 'complaints');
-      },
-    );
-
-    return () => unsubscribe();
-  }, [firebaseUser?.uid, profile, canReadAll]);
+    void loadComplaints();
+  }, [loadComplaints, streamTick]);
 
   useEffect(() => {
     if (selectedComplaint) {
@@ -187,10 +154,10 @@ export function ComplaintsModule({
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!firebaseUser || !profile) return;
+    if (!profile) return;
 
-    const cleanTitle = clampText(title, 160);
-    const cleanDesc = clampText(description, 3000);
+    const cleanTitle = title.trim().slice(0, 160);
+    const cleanDesc = description.trim().slice(0, 3000);
     if (cleanTitle.length < 4) {
       setFormError('Concern title must be at least 4 characters.');
       return;
@@ -202,55 +169,27 @@ export function ComplaintsModule({
 
     setSubmitting(true);
     setFormError(null);
-    const id = generateSafeId('cmp');
-    const randCode = Math.floor(1000 + Math.random() * 9000);
-    const referenceCode = `SAS-${new Date().getFullYear()}-${randCode}`;
-
     try {
-      await setDoc(doc(db, 'complaints', id), {
-        id,
-        referenceCode,
-        authorUid: firebaseUser.uid,
-        authorEmailMasked: maskEmailAddress(firebaseUser.email || 'user@portal.edu'),
-        title: cleanTitle,
-        description: cleanDesc,
-        category,
-        priority,
-        status: 'Submitted',
-        isConfidential,
-        assignedOffice,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+      await apiFetch<{ complaint: ComplaintRecord }>('/api/complaints', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: cleanTitle,
+          description: cleanDesc,
+          category,
+          priority,
+          assignedOffice,
+          isConfidential,
+        }),
       });
-
-      const notifId = generateSafeId('ntf');
-      await setDoc(doc(db, 'notifications', notifId), {
-        id: notifId,
-        recipientUid: firebaseUser.uid,
-        complaintId: id,
-        referenceCode,
-        title: 'Concern Recorded',
-        message: `Your concern (${referenceCode}) has been logged and routed to ${assignedOffice}.`,
-        isRead: false,
-        createdAt: serverTimestamp(),
-      });
-
-      await recordAuditLog({
-        actorRole: profile.role,
-        actionType: 'COMPLAINT_CREATED',
-        resourceType: 'complaint',
-        resourceId: id,
-        summary: `Submitted ${category} concern ${referenceCode} (${priority} priority)`,
-        newState: `status=Submitted; office=${assignedOffice}`,
-        severity: priority === 'Urgent' ? 'warning' : 'info',
-      });
-
       setTitle('');
       setDescription('');
       setIsConfidential(false);
       handleCloseCreate();
+      await loadComplaints();
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, `complaints/${id}`);
+      setFormError(
+        error instanceof Error ? error.message : 'Unable to submit concern.',
+      );
     } finally {
       setSubmitting(false);
     }
@@ -268,58 +207,30 @@ export function ComplaintsModule({
 
   const handleUpdateComplaint = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedComplaint || !firebaseUser || !profile) return;
+    if (!selectedComplaint || !profile) return;
 
     setUpdating(true);
     setUpdateMessage(null);
-    const c = selectedComplaint;
-    const prevState = `status=${c.status}; office=${c.assignedOffice}; priority=${c.priority}`;
-    const nextState = `status=${editStatus}; office=${editOffice}; priority=${editPriority}`;
-
     try {
-      const updatePayload: Record<string, unknown> = {
-        status: editStatus,
-        priority: editPriority,
-        assignedOffice: canAssign ? editOffice : c.assignedOffice,
-        resolutionNote: clampText(editResolutionNote, 1500),
-        updatedAt: serverTimestamp(),
-      };
-      if (canAssign) {
-        updatePayload.assignedToUid = firebaseUser.uid;
-      }
-
-      await updateDoc(doc(db, 'complaints', c.id), updatePayload);
-
-      if (c.status !== editStatus || editResolutionNote.trim() !== (c.resolutionNote || '')) {
-        const notifId = generateSafeId('ntf');
-        await setDoc(doc(db, 'notifications', notifId), {
-          id: notifId,
-          recipientUid: c.authorUid,
-          complaintId: c.id,
-          referenceCode: c.referenceCode,
-          title: `Status Update: ${editStatus}`,
-          message: `Case ${c.referenceCode} moved to ${editStatus}${
-            editResolutionNote.trim() ? ' with an updated officer note.' : '.'
-          }`,
-          isRead: false,
-          createdAt: serverTimestamp(),
-        });
-      }
-
-      await recordAuditLog({
-        actorRole: profile.role,
-        actionType: 'COMPLAINT_STATUS_CHANGED',
-        resourceType: 'complaint',
-        resourceId: c.id,
-        summary: `Updated case ${c.referenceCode} from ${c.status} to ${editStatus}`,
-        previousState: prevState,
-        newState: nextState,
-        severity: editStatus === 'Closed' || editStatus === 'Resolved' ? 'info' : 'warning',
-      });
-
+      const res = await apiFetch<{ complaint: ComplaintRecord }>(
+        `/api/complaints/${selectedComplaint.id}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            status: editStatus,
+            priority: editPriority,
+            assignedOffice: canAssign ? editOffice : selectedComplaint.assignedOffice,
+            resolutionNote: editResolutionNote.trim().slice(0, 1500),
+          }),
+        },
+      );
+      setSelectedComplaint(res.complaint);
       setUpdateMessage('Case record updated and audited.');
+      await loadComplaints();
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `complaints/${c.id}`);
+      setUpdateMessage(
+        error instanceof Error ? error.message : 'Unable to update record.',
+      );
     } finally {
       setUpdating(false);
     }
@@ -328,34 +239,27 @@ export function ComplaintsModule({
   const handleDeleteComplaint = async (c: ComplaintRecord) => {
     if (!profile || !canDelete) return;
     try {
-      await deleteDoc(doc(db, 'complaints', c.id));
-      await recordAuditLog({
-        actorRole: profile.role,
-        actionType: 'COMPLAINT_DELETED',
-        resourceType: 'complaint',
-        resourceId: c.id,
-        summary: `Removed complaint record ${c.referenceCode} (${c.category})`,
-        previousState: `status=${c.status}; title=${c.title.slice(0, 60)}`,
-        severity: 'critical',
-      });
+      await apiFetch(`/api/complaints/${c.id}`, { method: 'DELETE' });
       setSelectedComplaint(null);
       setConfirmDeleteId(null);
+      await loadComplaints();
     } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `complaints/${c.id}`);
+      setUpdateMessage(
+        error instanceof Error ? error.message : 'Unable to delete record.',
+      );
     }
   };
 
   const handleExportCsv = async () => {
     if (!profile) return;
     exportComplaintsCsv(filteredComplaints);
-    await recordAuditLog({
-      actorRole: profile.role,
-      actionType: 'REPORT_EXPORTED',
-      resourceType: 'report',
-      resourceId: 'complaints_csv',
-      summary: `Exported CSV summary of ${filteredComplaints.length} complaint records`,
-      severity: 'info',
-    });
+    await apiFetch('/api/audit-logs/export-event', {
+      method: 'POST',
+      body: JSON.stringify({
+        resourceId: 'complaints_csv',
+        summary: `Exported CSV summary of ${filteredComplaints.length} complaint records`,
+      }),
+    }).catch(() => undefined);
   };
 
   return (
@@ -366,7 +270,7 @@ export function ComplaintsModule({
           <h2 className="font-display text-xl font-bold text-slate-900">
             {canReadAll ? 'Concern & Complaint Registry' : 'My Submitted Concerns'}
           </h2>
-          <p className="text-sm text-slate-600">
+          <p className="text-sm text-slate-700">
             {canReadAll
               ? 'Centralized case queue with ISO 10002 lifecycle tracking and automated notifications.'
               : 'Submit school-related concerns and monitor real-time resolution updates.'}
@@ -378,7 +282,7 @@ export function ComplaintsModule({
             <button
               type="button"
               onClick={handleExportCsv}
-              className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-slate-700 bg-white/90 border border-slate-200 hover:bg-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Download className="w-4 h-4" />
               Export CSV
@@ -507,9 +411,14 @@ export function ComplaintsModule({
                       <td className="py-3 px-4 max-w-xs">
                         <div className="flex items-center gap-2">
                           {c.isConfidential && (
-                            <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-label="Confidential" />
+                            <Lock
+                              className="w-3.5 h-3.5 text-slate-400 shrink-0"
+                              aria-label="Confidential"
+                            />
                           )}
-                          <span className="font-medium text-slate-900 truncate">{c.title}</span>
+                          <span className="font-medium text-slate-900 truncate">
+                            {c.title}
+                          </span>
                         </div>
                       </td>
                       <td className="py-3 px-4 text-xs text-slate-600 whitespace-nowrap">
@@ -518,10 +427,18 @@ export function ComplaintsModule({
                       <td className="py-3 px-4 text-xs text-slate-600 max-w-[180px] truncate">
                         {c.assignedOffice}
                       </td>
-                      <td className={`py-3 px-4 text-xs whitespace-nowrap ${priorityTextStyle(c.priority)}`}>
+                      <td
+                        className={`py-3 px-4 text-xs whitespace-nowrap ${priorityTextStyle(
+                          c.priority,
+                        )}`}
+                      >
                         {c.priority}
                       </td>
-                      <td className={`py-3 px-4 text-xs font-medium whitespace-nowrap ${statusTextStyle(c.status)}`}>
+                      <td
+                        className={`py-3 px-4 text-xs font-medium whitespace-nowrap ${statusTextStyle(
+                          c.status,
+                        )}`}
+                      >
                         {c.status}
                       </td>
                       <td className="py-3 px-4 text-xs text-slate-500 font-mono tabular-nums text-right whitespace-nowrap">
@@ -570,7 +487,7 @@ export function ComplaintsModule({
       {/* Create Concern Modal */}
       {showCreateModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white/90 backdrop-blur-md border border-slate-200/80 rounded-xl w-full max-w-xl max-h-[90vh] overflow-y-auto p-6 space-y-5">
+          <div className="bg-white/95 backdrop-blur-md border border-slate-200 rounded-xl w-full max-w-xl max-h-[90vh] overflow-y-auto p-6 space-y-5">
             <div className="flex items-center justify-between gap-4 border-b border-slate-200 pb-4">
               <div>
                 <h3 className="font-display text-lg font-bold text-slate-900">
@@ -725,7 +642,7 @@ export function ComplaintsModule({
       {/* Case Detail & Officer Update Modal */}
       {selectedComplaint && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white/90 backdrop-blur-md border border-slate-200/80 rounded-xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6 space-y-6">
+          <div className="bg-white/95 backdrop-blur-md border border-slate-200 rounded-xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6 space-y-6">
             <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-4">
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">

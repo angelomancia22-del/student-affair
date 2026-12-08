@@ -8,9 +8,10 @@ function escapeCsvField(val: unknown): string {
   return str;
 }
 
-export function formatTimestamp(ts?: { toDate?: () => Date } | null): string {
-  if (!ts || typeof ts.toDate !== 'function') return 'Pending';
-  const d = ts.toDate();
+export function formatTimestamp(ts?: string | null): string {
+  if (!ts) return 'Pending';
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return 'Pending';
   return d.toLocaleString(undefined, {
     year: 'numeric',
     month: 'short',
@@ -21,9 +22,10 @@ export function formatTimestamp(ts?: { toDate?: () => Date } | null): string {
   });
 }
 
-export function formatShortTime(ts?: { toDate?: () => Date } | null): string {
-  if (!ts || typeof ts.toDate !== 'function') return 'Just now';
-  const d = ts.toDate();
+export function formatShortTime(ts?: string | null): string {
+  if (!ts) return 'Just now';
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return 'Just now';
   return d.toLocaleTimeString(undefined, {
     hour: '2-digit',
     minute: '2-digit',
