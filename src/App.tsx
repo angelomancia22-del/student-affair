@@ -31,6 +31,7 @@ import { ComplaintsModule } from './components/ComplaintsModule';
 import { NotificationsView } from './components/NotificationsView';
 import { AdminRbacConsole } from './components/AdminRbacConsole';
 import { AuditLogsView } from './components/AuditLogsView';
+import { SystemBackground } from './components/SystemBackground';
 import { db, handleFirestoreError, OperationType } from './lib/firebase';
 import { DEFAULT_ROLE_CATALOG } from './types/rbac';
 
@@ -84,8 +85,8 @@ function WorkspaceShell() {
 
   if (!authReady) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <div className="w-full max-w-sm bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+      <div className="relative min-h-screen flex items-center justify-center p-6">
+        <div className="w-full max-w-sm bg-white/90 backdrop-blur-md border border-slate-200 rounded-xl p-6 space-y-4">
           <div className="h-5 w-48 bg-slate-100 rounded animate-pulse" />
           <div className="h-4 w-full bg-slate-100 rounded animate-pulse" />
           <div className="h-10 w-full bg-slate-100 rounded-lg animate-pulse" />
@@ -100,8 +101,8 @@ function WorkspaceShell() {
 
   if (profile && profile.status === 'suspended') {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+      <div className="relative min-h-screen flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-white/92 backdrop-blur-md border border-slate-200 rounded-xl p-6 space-y-4">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-lg bg-red-50 border border-red-200 text-red-600 flex items-center justify-center">
               <ShieldAlert className="w-5 h-5" />
@@ -188,7 +189,7 @@ function WorkspaceShell() {
   };
 
   const sidebarContent = (
-    <div className="flex flex-col h-full bg-white border-r border-slate-200">
+    <div className="flex flex-col h-full bg-white/88 backdrop-blur-md border-r border-slate-200/80">
       {/* Brand Header */}
       <div className="h-16 px-5 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
         <span className="font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap truncate">
@@ -264,9 +265,9 @@ function WorkspaceShell() {
   );
 
   return (
-    <div className="min-h-screen bg-slate-50 flex">
+    <div className="relative min-h-screen flex">
       {/* Desktop Fixed Sidebar */}
-      <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen">
+      <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen z-20">
         {sidebarContent}
       </aside>
 
@@ -286,7 +287,7 @@ function WorkspaceShell() {
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Top Bar Contract: Breadcrumb on Left, Single Primary CTA on Right */}
-        <header className="sticky top-0 z-30 h-16 bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
+        <header className="sticky top-0 z-30 h-16 bg-white/88 backdrop-blur-md border-b border-slate-200/80 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -347,9 +348,12 @@ function WorkspaceShell() {
 export default function App() {
   return (
     <ErrorBoundary>
-      <AuthProvider>
-        <WorkspaceShell />
-      </AuthProvider>
+      <SystemBackground />
+      <div className="relative z-10">
+        <AuthProvider>
+          <WorkspaceShell />
+        </AuthProvider>
+      </div>
     </ErrorBoundary>
   );
 }

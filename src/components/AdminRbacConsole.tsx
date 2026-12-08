@@ -387,7 +387,7 @@ export function AdminRbacConsole() {
 
   if (!canReadUsers) {
     return (
-      <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-2">
+      <div className="bg-white/90 backdrop-blur-md border border-slate-200/80 rounded-xl p-8 text-center space-y-2">
         <Shield className="w-6 h-6 text-slate-400 mx-auto" />
         <h3 className="font-display text-base font-semibold text-slate-900">
           Administrative Access Restricted
@@ -469,7 +469,7 @@ export function AdminRbacConsole() {
       )}
 
       {activeSubTab === 'users' ? (
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="bg-white/90 backdrop-blur-md border border-slate-200/80 rounded-xl overflow-hidden">
           {loadingUsers ? (
             <div className="p-6 space-y-3">
               {[1, 2, 3].map((i) => (
@@ -662,7 +662,7 @@ export function AdminRbacConsole() {
         </div>
       ) : (
         /* Role Templates & Data Permissions Matrix */
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="bg-white/90 backdrop-blur-md border border-slate-200/80 rounded-xl overflow-hidden">
           <div className="p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div>
               <h3 className="font-display text-base font-semibold text-slate-900">

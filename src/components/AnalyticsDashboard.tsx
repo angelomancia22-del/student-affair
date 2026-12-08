@@ -254,7 +254,7 @@ export function AnalyticsDashboard({
 
       {/* 4-Column Responsive CSS Grid KPI Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-2">
+        <div className="bg-white/90 backdrop-blur-md border border-slate-200/80 rounded-xl p-5 space-y-2">
           <div className="flex items-center justify-between text-xs text-slate-500">
             <span>Total Concerns</span>
             <ClipboardList className="w-4 h-4 text-slate-400" />
@@ -267,7 +267,7 @@ export function AnalyticsDashboard({
           </p>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-2">
+        <div className="bg-white/90 backdrop-blur-md border border-slate-200/80 rounded-xl p-5 space-y-2">
           <div className="flex items-center justify-between text-xs text-slate-500">
             <span>Resolution Rate</span>
             <CheckCircle2 className="w-4 h-4 text-emerald-600" />
@@ -280,7 +280,7 @@ export function AnalyticsDashboard({
           </p>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-2">
+        <div className="bg-white/90 backdrop-blur-md border border-slate-200/80 rounded-xl p-5 space-y-2">
           <div className="flex items-center justify-between text-xs text-slate-500">
             <span>Active Sessions</span>
             <Users className="w-4 h-4 text-blue-700" />
@@ -293,7 +293,7 @@ export function AnalyticsDashboard({
           </p>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-2">
+        <div className="bg-white/90 backdrop-blur-md border border-slate-200/80 rounded-xl p-5 space-y-2">
           <div className="flex items-center justify-between text-xs text-slate-500">
             <span>Recent Audit Events</span>
             <ShieldCheck className="w-4 h-4 text-slate-500" />
@@ -310,7 +310,7 @@ export function AnalyticsDashboard({
       {/* Analytics Charts Grid (CSS Grid 12-col responsive) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Category Distribution SVG Chart */}
-        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+        <div className="lg:col-span-7 bg-white/90 backdrop-blur-md border border-slate-200/80 rounded-xl p-5 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
             <div>
               <h3 className="font-display text-base font-semibold text-slate-900">
@@ -371,7 +371,7 @@ export function AnalyticsDashboard({
         </div>
 
         {/* Status Funnel & Activity Telemetry Chart */}
-        <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-5">
+        <div className="lg:col-span-5 bg-white/90 backdrop-blur-md border border-slate-200/80 rounded-xl p-5 space-y-5">
           <div>
             <h3 className="font-display text-base font-semibold text-slate-900">
               System Action Telemetry
@@ -466,7 +466,7 @@ export function AnalyticsDashboard({
       {/* Real-Time Monitoring Component: System Audit Stream + Active User Activity */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Live System Logs Stream */}
-        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col">
+        <div className="lg:col-span-7 bg-white/90 backdrop-blur-md border border-slate-200/80 rounded-xl overflow-hidden flex flex-col">
           <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <Activity className="w-4 h-4 text-blue-700 shrink-0" />
@@ -517,7 +517,7 @@ export function AnalyticsDashboard({
         </div>
 
         {/* User Activity & Session Monitor */}
-        <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col">
+        <div className="lg:col-span-5 bg-white/90 backdrop-blur-md border border-slate-200/80 rounded-xl overflow-hidden flex flex-col">
           <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <MonitorSmartphone className="w-4 h-4 text-slate-700 shrink-0" />

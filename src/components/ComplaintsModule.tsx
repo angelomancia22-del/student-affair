@@ -398,7 +398,7 @@ export function ComplaintsModule({
       </div>
 
       {/* Filters Row */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-4">
+      <div className="bg-white/90 backdrop-blur-md border border-slate-200/80 rounded-xl p-4 space-y-4">
         <div className="flex flex-col md:flex-row md:items-center gap-3">
           <div className="relative flex-1">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -452,7 +452,7 @@ export function ComplaintsModule({
       </div>
 
       {/* Records List: Loading / Empty / Responsive Grid+Table */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+      <div className="bg-white/90 backdrop-blur-md border border-slate-200/80 rounded-xl overflow-hidden">
         {loading ? (
           <div className="p-6 space-y-3">
             {[1, 2, 3, 4].map((row) => (
@@ -570,7 +570,7 @@ export function ComplaintsModule({
       {/* Create Concern Modal */}
       {showCreateModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-xl max-h-[90vh] overflow-y-auto p-6 space-y-5">
+          <div className="bg-white/90 backdrop-blur-md border border-slate-200/80 rounded-xl w-full max-w-xl max-h-[90vh] overflow-y-auto p-6 space-y-5">
             <div className="flex items-center justify-between gap-4 border-b border-slate-200 pb-4">
               <div>
                 <h3 className="font-display text-lg font-bold text-slate-900">
@@ -725,7 +725,7 @@ export function ComplaintsModule({
       {/* Case Detail & Officer Update Modal */}
       {selectedComplaint && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6 space-y-6">
+          <div className="bg-white/90 backdrop-blur-md border border-slate-200/80 rounded-xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6 space-y-6">
             <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-4">
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
