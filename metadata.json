@@ -1,0 +1,6 @@
+{
+  "name": "Student Affairs & Services Portal",
+  "description": "Web-based student affairs and services complaint management system with role-based access control, immutable audit logging, and real-time activity monitoring.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
