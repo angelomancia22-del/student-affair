@@ -100,7 +100,7 @@ export function AuditLogsView() {
             {canReadAll ? 'System Compliance & Audit Trail' : 'My Session Activity Trail'}
           </h2>
           <p className="text-sm text-slate-700">
-            Append-only, tamper-resistant log of authentication, role assignments,
+            Append-only, tamper-resistant log of access context, role assignments,
             permission updates, and record actions.
           </p>
         </div>
@@ -148,7 +148,7 @@ export function AuditLogsView() {
             className="min-h-[40px] px-3 py-2 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-700"
           >
             <option value="all">All Resources</option>
-            <option value="auth">Authentication</option>
+            <option value="access">Access &amp; Role Context</option>
             <option value="user">User Accounts</option>
             <option value="role">RBAC Roles</option>
             <option value="complaint">Concerns &amp; Cases</option>
@@ -189,7 +189,7 @@ export function AuditLogsView() {
               No audit events match the filter
             </p>
             <p className="text-sm text-slate-500">
-              Every login, logout, concern update, and RBAC edit appears here automatically.
+              Every role switch, concern update, and RBAC edit appears here automatically.
             </p>
           </div>
         ) : (

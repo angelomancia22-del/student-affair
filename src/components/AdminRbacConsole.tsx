@@ -6,6 +6,7 @@ import {
   Shield,
   SlidersHorizontal,
   UserCog,
+  UserPlus,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -30,7 +31,7 @@ const ROLE_ORDER: RoleId[] = [
 ];
 
 export function AdminRbacConsole() {
-  const { profile, streamTick, hasPermission, isAdmin } = useAuth();
+  const { profile, streamTick, refreshContext, hasPermission, isAdmin } = useAuth();
   const [activeSubTab, setActiveSubTab] = useState<'users' | 'matrix'>('users');
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [roleDefs, setRoleDefs] = useState<Record<RoleId, PermissionKey[]>>({
@@ -48,6 +49,12 @@ export function AdminRbacConsole() {
   const [savingRole, setSavingRole] = useState<RoleId | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [seeding, setSeeding] = useState(false);
+  const [showAddAccount, setShowAddAccount] = useState(false);
+  const [newEmail, setNewEmail] = useState('');
+  const [newRole, setNewRole] = useState<RoleId>('student');
+  const [newDepartment, setNewDepartment] = useState('General Student Body');
+  const [creatingAccount, setCreatingAccount] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
 
   const canManageRoles = isAdmin || hasPermission('users:manage_roles');
   const canManagePerms = isAdmin || hasPermission('users:manage_permissions');
@@ -203,6 +210,37 @@ export function AdminRbacConsole() {
     }
   };
 
+  const handleCreateAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canManageRoles || creatingAccount) return;
+    setCreateError(null);
+    setCreatingAccount(true);
+    try {
+      const res = await apiFetch<{ user: UserProfile }>('/api/admin/users', {
+        method: 'POST',
+        body: JSON.stringify({
+          email: newEmail.trim(),
+          role: newRole,
+          department: newDepartment.trim() || 'General Student Body',
+        }),
+      });
+      setStatusBanner(
+        `Provisioned account ${res.user.email} (${DEFAULT_ROLE_CATALOG[res.user.role].label}).`,
+      );
+      setNewEmail('');
+      setNewRole('student');
+      setNewDepartment('General Student Body');
+      setShowAddAccount(false);
+      await Promise.all([loadRbacData(), refreshContext()]);
+    } catch (error) {
+      setCreateError(
+        error instanceof Error ? error.message : 'Unable to create account.',
+      );
+    } finally {
+      setCreatingAccount(false);
+    }
+  };
+
   const handleSeedSampleDataset = async () => {
     if (!isAdmin || !profile || seeding) return;
     setSeeding(true);
@@ -248,6 +286,19 @@ export function AdminRbacConsole() {
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          {canManageRoles && (
+            <button
+              type="button"
+              onClick={() => {
+                setCreateError(null);
+                setShowAddAccount(true);
+              }}
+              className="min-h-[38px] inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              Add Account
+            </button>
+          )}
           {isAdmin && (
             <button
               type="button"
@@ -326,7 +377,7 @@ export function AdminRbacConsole() {
                       <th className="py-3 px-4">Assigned Role</th>
                       <th className="py-3 px-4">Permissions</th>
                       <th className="py-3 px-4">Status</th>
-                      <th className="py-3 px-4">Last Login</th>
+                      <th className="py-3 px-4">Last Active</th>
                       <th className="py-3 px-4 text-right">Actions</th>
                     </tr>
                   </thead>
@@ -386,7 +437,7 @@ export function AdminRbacConsole() {
                             </span>
                           </td>
                           <td className="py-3 px-4 font-mono text-xs tabular-nums text-slate-500 whitespace-nowrap">
-                            {formatTimestamp(u.lastLoginAt)}
+                            {formatTimestamp(u.lastActiveAt)}
                           </td>
                           <td className="py-3 px-4 text-right whitespace-nowrap space-x-2">
                             {canManagePerms && (
@@ -689,6 +740,120 @@ export function AdminRbacConsole() {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Provision New Role Account Modal */}
+      {showAddAccount && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleCreateAccount}
+            className="bg-white/95 backdrop-blur-md border border-slate-200 rounded-xl w-full max-w-md p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between gap-4 border-b border-slate-200 pb-3">
+              <div>
+                <h3 className="font-display text-base font-bold text-slate-900">
+                  Add Role Account
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Assign an institutional identifier, role template, and unit.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAddAccount(false)}
+                className="p-2 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+                aria-label="Close add account dialog"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {createError && (
+              <div className="p-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg">
+                {createError}
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="new-account-email"
+                className="block text-xs font-medium text-slate-700"
+              >
+                Institutional Email
+              </label>
+              <input
+                id="new-account-email"
+                type="email"
+                required
+                maxLength={254}
+                placeholder="role-unit@campus.edu"
+                value={newEmail}
+                onChange={(e) => setNewEmail(e.target.value)}
+                className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="new-account-role"
+                className="block text-xs font-medium text-slate-700"
+              >
+                Assigned Role
+              </label>
+              <select
+                id="new-account-role"
+                value={newRole}
+                onChange={(e) => setNewRole(e.target.value as RoleId)}
+                className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
+              >
+                {ROLE_ORDER.map((r) => (
+                  <option
+                    key={r}
+                    value={r}
+                    disabled={r === 'super_admin' && !isAdmin}
+                  >
+                    {DEFAULT_ROLE_CATALOG[r].label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="new-account-dept"
+                className="block text-xs font-medium text-slate-700"
+              >
+                Department / Unit
+              </label>
+              <input
+                id="new-account-dept"
+                type="text"
+                required
+                maxLength={100}
+                value={newDepartment}
+                onChange={(e) => setNewDepartment(e.target.value)}
+                className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => setShowAddAccount(false)}
+                className="min-h-[40px] px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={creatingAccount}
+                className="min-h-[40px] px-5 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 rounded-lg cursor-pointer"
+              >
+                {creatingAccount ? 'Adding...' : 'Create Account'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

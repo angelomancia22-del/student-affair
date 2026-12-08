@@ -9,7 +9,6 @@ import {
   Bell,
   ClipboardList,
   FilePlus2,
-  LogOut,
   Menu,
   ShieldAlert,
   ShieldCheck,
@@ -18,7 +17,6 @@ import {
 } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { LoginView } from './components/LoginView';
 import { AnalyticsDashboard } from './components/AnalyticsDashboard';
 import { ComplaintsModule } from './components/ComplaintsModule';
 import { NotificationsView } from './components/NotificationsView';
@@ -41,10 +39,11 @@ const TAB_TITLES: Record<NavTab, string> = {
 function WorkspaceShell() {
   const {
     profile,
+    accounts,
     authReady,
+    switchingRole,
     streamTick,
-    signOut,
-    signingOut,
+    switchRole,
     hasPermission,
     isAdmin,
   } = useAuth();
@@ -52,6 +51,15 @@ function WorkspaceShell() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [openCreateConcern, setOpenCreateConcern] = useState(false);
   const [unreadNotifications, setUnreadNotifications] = useState(0);
+
+  const canAccessRbac = isAdmin || hasPermission('users:read');
+  const canCreateComplaint = hasPermission('complaints:create');
+
+  useEffect(() => {
+    if (!canAccessRbac && activeTab === 'rbac') {
+      setActiveTab('analytics');
+    }
+  }, [canAccessRbac, activeTab]);
 
   const loadUnreadCount = useCallback(async () => {
     if (!profile) return;
@@ -61,7 +69,7 @@ function WorkspaceShell() {
       );
       setUnreadNotifications(data.notifications.filter((n) => !n.isRead).length);
     } catch {
-      // Handled by auth context if token expired
+      // Handled gracefully
     }
   }, [profile]);
 
@@ -70,7 +78,7 @@ function WorkspaceShell() {
     void loadUnreadCount();
   }, [authReady, profile, streamTick, loadUnreadCount]);
 
-  if (!authReady) {
+  if (!authReady || !profile) {
     return (
       <div className="relative min-h-screen flex items-center justify-center p-6">
         <div className="w-full max-w-sm bg-white/90 backdrop-blur-md border border-slate-200 rounded-xl p-6 space-y-4">
@@ -82,11 +90,8 @@ function WorkspaceShell() {
     );
   }
 
-  if (!profile) {
-    return <LoginView />;
-  }
-
   if (profile.status === 'suspended') {
+    const activeAccounts = accounts.filter((a) => a.status === 'active');
     return (
       <div className="relative min-h-screen flex items-center justify-center p-6">
         <div className="max-w-md w-full bg-white/92 backdrop-blur-md border border-slate-200 rounded-xl p-6 space-y-4">
@@ -96,33 +101,47 @@ function WorkspaceShell() {
             </div>
             <div>
               <h1 className="font-display text-lg font-bold text-slate-900">
-                Account Access Suspended
+                Role Profile Suspended
               </h1>
               <p className="text-xs text-slate-500">
-                Role governance restriction active
+                Role governance restriction active for {profile.email}
               </p>
             </div>
           </div>
           <p className="text-sm text-slate-600 leading-relaxed">
             This account has been placed in suspended status by a system administrator.
-            Please contact Student Affairs Administration for reinstatement.
+            Switch to an active workspace role below to continue governance operations.
           </p>
-          <button
-            type="button"
-            onClick={signOut}
-            disabled={signingOut}
-            className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer"
-          >
-            <LogOut className="w-4 h-4" />
-            {signingOut ? 'Signing Out...' : 'Security Sign Out'}
-          </button>
+          {activeAccounts.length > 0 && (
+            <div className="space-y-1.5">
+              <label
+                htmlFor="suspended-role-switch"
+                className="block text-xs font-medium text-slate-700"
+              >
+                Active Role View
+              </label>
+              <select
+                id="suspended-role-switch"
+                value={profile.uid}
+                disabled={switchingRole}
+                onChange={(e) => void switchRole(e.target.value)}
+                className="w-full min-h-[42px] px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg text-slate-800"
+              >
+                <option value={profile.uid} disabled>
+                  {DEFAULT_ROLE_CATALOG[profile.role]?.label || profile.role} (Suspended)
+                </option>
+                {activeAccounts.map((acct) => (
+                  <option key={acct.uid} value={acct.uid}>
+                    {DEFAULT_ROLE_CATALOG[acct.role]?.label || acct.role} · {acct.email}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
       </div>
     );
   }
-
-  const canAccessRbac = isAdmin || hasPermission('users:read');
-  const canCreateComplaint = hasPermission('complaints:create');
 
   const navItems: {
     id: NavTab;
@@ -224,7 +243,7 @@ function WorkspaceShell() {
           })}
       </nav>
 
-      {/* Account & Security Logout Footer */}
+      {/* Active Workspace Role Context Footer (No Login / Logout) */}
       <div className="p-4 border-t border-slate-200 space-y-3 shrink-0">
         <div className="space-y-0.5">
           <p className="text-xs font-semibold text-slate-900 truncate">
@@ -236,15 +255,30 @@ function WorkspaceShell() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={signOut}
-          disabled={signingOut}
-          className="w-full min-h-[40px] inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
-        >
-          <LogOut className="w-3.5 h-3.5" />
-          {signingOut ? 'Signing Out...' : 'Security Sign Out'}
-        </button>
+        {accounts.length > 0 && (
+          <div className="space-y-1">
+            <label
+              htmlFor="workspace-role-select"
+              className="block text-[11px] font-medium text-slate-500"
+            >
+              Active Role View
+            </label>
+            <select
+              id="workspace-role-select"
+              value={profile.uid}
+              disabled={switchingRole}
+              onChange={(e) => void switchRole(e.target.value)}
+              className="w-full min-h-[36px] px-2.5 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-blue-600 cursor-pointer"
+            >
+              {accounts.map((acct) => (
+                <option key={acct.uid} value={acct.uid}>
+                  {DEFAULT_ROLE_CATALOG[acct.role]?.label || acct.role}
+                  {acct.status === 'suspended' ? ' (Suspended)' : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
       </div>
     </div>
   );

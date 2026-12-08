@@ -6,34 +6,22 @@ import React, {
   useMemo,
   useState,
 } from 'react';
-import { apiFetch, setAuthToken, subscribeToStream } from '../lib/api';
+import { apiFetch, setActorUid, subscribeToStream } from '../lib/api';
 import { PermissionKey, UserProfile } from '../types/rbac';
 
-interface BootstrapStatus {
-  adminClaimed: boolean;
-  envPasscodeConfigured: boolean;
-}
-
-interface AuthResponse {
-  token: string;
-  sessionId: string;
-  user: UserProfile;
+interface WorkspaceContextResponse {
+  actor: UserProfile;
+  accounts: UserProfile[];
 }
 
 interface AuthContextValue {
   profile: UserProfile | null;
+  accounts: UserProfile[];
   authReady: boolean;
-  bootstrapStatus: BootstrapStatus;
-  signingIn: boolean;
-  signingOut: boolean;
-  authError: string | null;
-  sessionId: string | null;
+  switchingRole: boolean;
   streamTick: number;
-  signIn: (email: string, password: string) => Promise<void>;
-  register: (email: string, password: string, department: string) => Promise<void>;
-  bootstrapAdmin: (email: string, password: string, department: string) => Promise<void>;
-  signOut: () => Promise<void>;
-  clearAuthError: () => void;
+  switchRole: (uid: string) => Promise<void>;
+  refreshContext: () => Promise<void>;
   hasPermission: (perm: PermissionKey) => boolean;
   isAdmin: boolean;
   isStaff: boolean;
@@ -44,145 +32,60 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [accounts, setAccounts] = useState<UserProfile[]>([]);
   const [authReady, setAuthReady] = useState(false);
-  const [bootstrapStatus, setBootstrapStatus] = useState<BootstrapStatus>({
-    adminClaimed: true,
-    envPasscodeConfigured: false,
-  });
-  const [signingIn, setSigningIn] = useState(false);
-  const [signingOut, setSigningOut] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
-  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [switchingRole, setSwitchingRole] = useState(false);
   const [streamTick, setStreamTick] = useState(0);
 
-  const loadBootstrapStatus = useCallback(async () => {
+  const refreshContext = useCallback(async () => {
     try {
-      const status = await apiFetch<BootstrapStatus>('/api/auth/bootstrap-status');
-      setBootstrapStatus(status);
+      const data = await apiFetch<WorkspaceContextResponse>('/api/workspace/context');
+      setActorUid(data.actor.uid);
+      setProfile(data.actor);
+      setAccounts(data.accounts);
     } catch {
-      // Keep safe defaults
+      // Retain existing context if transient network error occurs
     } finally {
       setAuthReady(true);
     }
   }, []);
 
   useEffect(() => {
-    void loadBootstrapStatus();
-  }, [loadBootstrapStatus]);
+    void refreshContext();
+  }, [refreshContext]);
 
-  const handleSessionExpired = useCallback(() => {
-    setAuthToken(null);
-    setProfile(null);
-    setSessionId(null);
-    setAuthError('Your session was closed or expired. Please sign in again.');
-  }, []);
-
-  // Subscribe to SSE live events while authenticated
+  // Subscribe to SSE live events across the open workspace
   useEffect(() => {
-    if (!profile || !sessionId) return;
+    if (!authReady) return;
 
-    const unsubscribe = subscribeToStream(
-      (topic) => {
-        setStreamTick((t) => t + 1);
-        if (topic === 'users') {
-          apiFetch<{ user: UserProfile; sessionId: string }>('/api/auth/me')
-            .then((data) => {
-              setProfile(data.user);
-            })
-            .catch(() => {
-              handleSessionExpired();
-            });
-        }
-      },
-      handleSessionExpired,
-    );
+    const unsubscribe = subscribeToStream((topic) => {
+      setStreamTick((t) => t + 1);
+      if (topic === 'users' || topic === 'roles') {
+        void refreshContext();
+      }
+    });
 
     return () => unsubscribe();
-  }, [profile?.uid, sessionId, handleSessionExpired]);
+  }, [authReady, refreshContext]);
 
-  const signIn = useCallback(async (email: string, password: string) => {
-    setSigningIn(true);
-    setAuthError(null);
-    try {
-      const res = await apiFetch<AuthResponse>('/api/auth/login', {
-        method: 'POST',
-        body: JSON.stringify({ email, password }),
-      });
-      setAuthToken(res.token);
-      setSessionId(res.sessionId);
-      setProfile(res.user);
-    } catch (error) {
-      setAuthError(error instanceof Error ? error.message : 'Sign-in failed.');
-    } finally {
-      setSigningIn(false);
-    }
-  }, []);
-
-  const register = useCallback(
-    async (email: string, password: string, department: string) => {
-      setSigningIn(true);
-      setAuthError(null);
+  const switchRole = useCallback(
+    async (uid: string) => {
+      if (!uid || switchingRole) return;
+      setSwitchingRole(true);
       try {
-        const res = await apiFetch<AuthResponse>('/api/auth/register', {
+        setActorUid(uid);
+        await apiFetch<{ actor: UserProfile }>('/api/workspace/switch-role', {
           method: 'POST',
-          body: JSON.stringify({ email, password, department }),
+          body: JSON.stringify({ uid }),
         });
-        setAuthToken(res.token);
-        setSessionId(res.sessionId);
-        setProfile(res.user);
-      } catch (error) {
-        setAuthError(
-          error instanceof Error ? error.message : 'Account registration failed.',
-        );
+        await refreshContext();
+        setStreamTick((t) => t + 1);
       } finally {
-        setSigningIn(false);
+        setSwitchingRole(false);
       }
     },
-    [],
+    [switchingRole, refreshContext],
   );
-
-  const bootstrapAdmin = useCallback(
-    async (email: string, password: string, department: string) => {
-      setSigningIn(true);
-      setAuthError(null);
-      try {
-        const res = await apiFetch<AuthResponse>('/api/auth/bootstrap-admin', {
-          method: 'POST',
-          body: JSON.stringify({ email, password, department }),
-        });
-        setAuthToken(res.token);
-        setSessionId(res.sessionId);
-        setProfile(res.user);
-        setBootstrapStatus({ adminClaimed: true, envPasscodeConfigured: false });
-      } catch (error) {
-        setAuthError(
-          error instanceof Error
-            ? error.message
-            : 'Administrator setup could not be completed.',
-        );
-        void loadBootstrapStatus();
-      } finally {
-        setSigningIn(false);
-      }
-    },
-    [loadBootstrapStatus],
-  );
-
-  const signOut = useCallback(async () => {
-    if (signingOut) return;
-    setSigningOut(true);
-    try {
-      await apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
-    } finally {
-      setAuthToken(null);
-      setSessionId(null);
-      setProfile(null);
-      setSigningOut(false);
-      void loadBootstrapStatus();
-    }
-  }, [signingOut, loadBootstrapStatus]);
-
-  const clearAuthError = useCallback(() => setAuthError(null), []);
 
   const hasPermission = useCallback(
     (perm: PermissionKey) => {
@@ -221,18 +124,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const value = useMemo<AuthContextValue>(
     () => ({
       profile,
+      accounts,
       authReady,
-      bootstrapStatus,
-      signingIn,
-      signingOut,
-      authError,
-      sessionId,
+      switchingRole,
       streamTick,
-      signIn,
-      register,
-      bootstrapAdmin,
-      signOut,
-      clearAuthError,
+      switchRole,
+      refreshContext,
       hasPermission,
       isAdmin,
       isStaff,
@@ -240,18 +137,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }),
     [
       profile,
+      accounts,
       authReady,
-      bootstrapStatus,
-      signingIn,
-      signingOut,
-      authError,
-      sessionId,
+      switchingRole,
       streamTick,
-      signIn,
-      register,
-      bootstrapAdmin,
-      signOut,
-      clearAuthError,
+      switchRole,
+      refreshContext,
       hasPermission,
       isAdmin,
       isStaff,

@@ -158,7 +158,7 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS users (
     uid TEXT PRIMARY KEY,
     email TEXT UNIQUE NOT NULL,
-    password_hash TEXT NOT NULL,
+    password_hash TEXT NOT NULL DEFAULT '',
     role TEXT NOT NULL REFERENCES roles(id),
     permissions_json TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'active',
@@ -232,97 +232,10 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_sessions_uid ON sessions(uid, last_activity_at);
 `);
 
-// Seed default RBAC role templates if missing
 const nowIso = () => new Date().toISOString();
-const insertRoleStmt = db.prepare(`
-  INSERT OR IGNORE INTO roles (id, label, description, permissions_json, updated_by, updated_at)
-  VALUES (?, ?, ?, ?, ?, ?)
-`);
-for (const roleId of VALID_ROLES) {
-  const def = DEFAULT_ROLES[roleId];
-  insertRoleStmt.run(
-    roleId,
-    def.label,
-    def.description,
-    JSON.stringify(def.permissions),
-    'system',
-    nowIso(),
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Security & Crypto Helpers
-// ---------------------------------------------------------------------------
-const SESSION_SECRET =
-  process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
-    ? process.env.SESSION_SECRET
-    : crypto.randomBytes(32).toString('hex');
 
 function makeId(prefix: string): string {
   return `${prefix}_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
-}
-
-function hashPassword(password: string): string {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
-  return `${salt}:${derived}`;
-}
-
-function verifyPassword(password: string, storedHash: string): boolean {
-  const parts = storedHash.split(':');
-  if (parts.length !== 2) return false;
-  const [salt, keyHex] = parts;
-  if (!salt || !keyHex) return false;
-  try {
-    const derived = crypto.scryptSync(password, salt, 64);
-    const keyBuf = Buffer.from(keyHex, 'hex');
-    if (derived.length !== keyBuf.length) return false;
-    return crypto.timingSafeEqual(derived, keyBuf);
-  } catch {
-    return false;
-  }
-}
-
-function verifyEnvPasscode(input: string, envPasscode: string): boolean {
-  const a = crypto.createHash('sha256').update(input).digest();
-  const b = crypto.createHash('sha256').update(envPasscode).digest();
-  return crypto.timingSafeEqual(a, b);
-}
-
-function signToken(sessionId: string, uid: string): string {
-  const payload = Buffer.from(
-    JSON.stringify({ sid: sessionId, uid, iat: Date.now() }),
-  ).toString('base64url');
-  const sig = crypto
-    .createHmac('sha256', SESSION_SECRET)
-    .update(payload)
-    .digest('base64url');
-  return `${payload}.${sig}`;
-}
-
-function verifyToken(token: string): { sid: string; uid: string } | null {
-  const parts = token.split('.');
-  if (parts.length !== 2) return null;
-  const [payload, sig] = parts;
-  if (!payload || !sig) return null;
-  const expectedSig = crypto
-    .createHmac('sha256', SESSION_SECRET)
-    .update(payload)
-    .digest('base64url');
-  const sigBuf = Buffer.from(sig);
-  const expBuf = Buffer.from(expectedSig);
-  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
-    return null;
-  }
-  try {
-    const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
-    if (typeof decoded.sid === 'string' && typeof decoded.uid === 'string') {
-      return { sid: decoded.sid, uid: decoded.uid };
-    }
-    return null;
-  } catch {
-    return null;
-  }
 }
 
 function maskEmail(email: string): string {
@@ -348,6 +261,100 @@ function getDeviceSummary(uaHeader: string | undefined): string {
   else if (/Linux/i.test(ua)) os = 'Linux';
 
   return `${browser} · ${os}`;
+}
+
+// Seed default RBAC role templates and workspace role accounts (no personal names)
+const insertRoleStmt = db.prepare(`
+  INSERT OR IGNORE INTO roles (id, label, description, permissions_json, updated_by, updated_at)
+  VALUES (?, ?, ?, ?, ?, ?)
+`);
+for (const roleId of VALID_ROLES) {
+  const def = DEFAULT_ROLES[roleId];
+  insertRoleStmt.run(
+    roleId,
+    def.label,
+    def.description,
+    JSON.stringify(def.permissions),
+    'system',
+    nowIso(),
+  );
+}
+
+const seedWorkspaceAccounts: {
+  uid: string;
+  email: string;
+  role: RoleId;
+  department: string;
+}[] = [
+  {
+    uid: 'acct_sys_admin',
+    email: 'admin@campus.edu',
+    role: 'super_admin',
+    department: 'System Governance',
+  },
+  {
+    uid: 'acct_sas_officer',
+    email: 'sas-officer@campus.edu',
+    role: 'sas_officer',
+    department: 'Student Affairs & Services Office',
+  },
+  {
+    uid: 'acct_faculty_rev',
+    email: 'faculty-reviewer@campus.edu',
+    role: 'faculty_reviewer',
+    department: 'Academic Affairs Division',
+  },
+  {
+    uid: 'acct_auditor',
+    email: 'compliance-auditor@campus.edu',
+    role: 'auditor',
+    department: 'Quality & Compliance Unit',
+  },
+  {
+    uid: 'acct_student_01',
+    email: 'student-01@campus.edu',
+    role: 'student',
+    department: 'General Student Body',
+  },
+];
+
+const hasAnyUser = db.prepare('SELECT uid FROM users LIMIT 1').get();
+if (!hasAnyUser) {
+  const ts = nowIso();
+  const insertUserStmt = db.prepare(`
+    INSERT OR IGNORE INTO users (
+      uid, email, password_hash, role, permissions_json, status, department,
+      last_login_at, last_active_at, created_at, updated_at
+    ) VALUES (?, ?, '', ?, ?, 'active', ?, ?, ?, ?, ?)
+  `);
+  const insertSessionStmt = db.prepare(`
+    INSERT OR IGNORE INTO sessions (
+      id, uid, role, status, device_summary, login_at, last_activity_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  for (const acct of seedWorkspaceAccounts) {
+    insertUserStmt.run(
+      acct.uid,
+      acct.email,
+      acct.role,
+      JSON.stringify(DEFAULT_ROLES[acct.role].permissions),
+      acct.department,
+      ts,
+      ts,
+      ts,
+      ts,
+    );
+    insertSessionStmt.run(
+      `ses_${acct.uid}`,
+      acct.uid,
+      acct.role,
+      acct.uid === 'acct_sys_admin' || acct.uid === 'acct_sas_officer' ? 'online' : 'idle',
+      'Workspace Console',
+      ts,
+      ts,
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -414,12 +421,10 @@ function writeAuditLog(params: {
 interface DbUserRow {
   uid: string;
   email: string;
-  password_hash: string;
   role: RoleId;
   permissions_json: string;
   status: 'active' | 'suspended';
   department: string;
-  last_login_at: string | null;
   last_active_at: string | null;
   created_at: string;
   updated_at: string;
@@ -439,7 +444,6 @@ function mapUser(row: DbUserRow) {
     permissions,
     status: row.status,
     department: row.department,
-    lastLoginAt: row.last_login_at,
     lastActiveAt: row.last_active_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -502,20 +506,18 @@ function mapSession(row: Record<string, unknown>) {
     id: String(row.id),
     uid: String(row.uid),
     role: String(row.role),
-    status: String(row.status),
+    status: row.status === 'online' ? 'online' : 'idle',
     deviceSummary: String(row.device_summary),
-    loginAt: String(row.login_at),
+    startedAt: String(row.login_at),
     lastActivityAt: String(row.last_activity_at),
-    logoutAt: row.logout_at ? String(row.logout_at) : null,
   };
 }
 
 // ---------------------------------------------------------------------------
-// Auth & RBAC Middleware
+// Active Role Context Middleware (Direct Workspace Access, No Login Gate)
 // ---------------------------------------------------------------------------
-interface AuthenticatedRequest extends Request {
-  authUser?: ReturnType<typeof mapUser>;
-  sessionId?: string;
+interface WorkspaceRequest extends Request {
+  actorUser?: ReturnType<typeof mapUser>;
 }
 
 function hasPerm(user: ReturnType<typeof mapUser>, perm: PermissionKey): boolean {
@@ -524,59 +526,63 @@ function hasPerm(user: ReturnType<typeof mapUser>, perm: PermissionKey): boolean
   return user.permissions.includes(perm);
 }
 
-function requireAuth(
-  req: AuthenticatedRequest,
+function resolveActor(
+  req: WorkspaceRequest,
   res: Response,
   next: NextFunction,
 ) {
-  const header = req.headers.authorization;
-  if (!header || !header.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Authentication token required.' });
-    return;
-  }
-  const token = header.slice('Bearer '.length).trim();
-  const parsed = verifyToken(token);
-  if (!parsed) {
-    res.status(401).json({ error: 'Invalid or expired session token.' });
-    return;
-  }
+  const requestedUid =
+    typeof req.headers['x-actor-uid'] === 'string' && req.headers['x-actor-uid'].trim()
+      ? req.headers['x-actor-uid'].trim()
+      : 'acct_sys_admin';
 
-  const sessionRow = db
-    .prepare('SELECT id, uid, status FROM sessions WHERE id = ? AND uid = ?')
-    .get(parsed.sid, parsed.uid) as
-    | { id: string; uid: string; status: string }
-    | undefined;
-
-  if (!sessionRow || sessionRow.status !== 'online') {
-    res.status(401).json({ error: 'Session is closed or no longer active.' });
-    return;
-  }
-
-  const userRow = db
+  let userRow = db
     .prepare('SELECT * FROM users WHERE uid = ?')
-    .get(parsed.uid) as DbUserRow | undefined;
+    .get(requestedUid) as unknown as DbUserRow | undefined;
 
   if (!userRow) {
-    res.status(401).json({ error: 'Account not found.' });
-    return;
+    userRow = db
+      .prepare("SELECT * FROM users WHERE role = 'super_admin' ORDER BY created_at ASC LIMIT 1")
+      .get() as unknown as DbUserRow | undefined;
   }
-  if (userRow.status !== 'active') {
-    res.status(403).json({ error: 'Account access is suspended.' });
+
+  if (!userRow) {
+    res.status(500).json({ error: 'Workspace role profile is unavailable.' });
     return;
   }
 
   const ts = nowIso();
-  db.prepare('UPDATE sessions SET last_activity_at = ? WHERE id = ?').run(
-    ts,
-    sessionRow.id,
-  );
-  db.prepare('UPDATE users SET last_active_at = ? WHERE uid = ?').run(
-    ts,
-    userRow.uid,
-  );
+  db.prepare('UPDATE users SET last_active_at = ? WHERE uid = ?').run(ts, userRow.uid);
 
-  req.authUser = mapUser(userRow);
-  req.sessionId = sessionRow.id;
+  const sessionId = `ses_${userRow.uid}`;
+  const existingSession = db
+    .prepare('SELECT id FROM sessions WHERE id = ?')
+    .get(sessionId);
+
+  if (existingSession) {
+    db.prepare(
+      "UPDATE sessions SET status = 'online', role = ?, device_summary = ?, last_activity_at = ? WHERE id = ?",
+    ).run(
+      userRow.role,
+      getDeviceSummary(req.headers['user-agent']),
+      ts,
+      sessionId,
+    );
+  } else {
+    db.prepare(
+      `INSERT INTO sessions (id, uid, role, status, device_summary, login_at, last_activity_at)
+       VALUES (?, ?, ?, 'online', ?, ?, ?)`,
+    ).run(
+      sessionId,
+      userRow.uid,
+      userRow.role,
+      getDeviceSummary(req.headers['user-agent']),
+      ts,
+      ts,
+    );
+  }
+
+  req.actorUser = mapUser(userRow);
   next();
 }
 
@@ -586,327 +592,56 @@ function requireAuth(
 const app = express();
 app.use(express.json({ limit: '1mb' }));
 
-// Health check
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true });
 });
 
-// Check whether initial administrator has been claimed or env passcode exists
-app.get('/api/auth/bootstrap-status', (_req, res) => {
-  const adminRow = db
-    .prepare("SELECT uid FROM users WHERE role = 'super_admin' LIMIT 1")
-    .get();
-  const envPasscode = process.env.ADMIN_PASSCODE?.trim();
+// Active workspace context + available role views for RBAC testing
+app.get('/api/workspace/context', resolveActor, (req: WorkspaceRequest, res) => {
+  const actor = req.actorUser!;
+  const accounts = (
+    db
+      .prepare('SELECT * FROM users ORDER BY created_at ASC LIMIT 50')
+      .all() as unknown as DbUserRow[]
+  ).map(mapUser);
   res.json({
-    adminClaimed: Boolean(adminRow),
-    envPasscodeConfigured: Boolean(envPasscode),
+    actor,
+    accounts,
   });
 });
 
-// One-time first-run administrator claim route
-app.post('/api/auth/bootstrap-admin', (req, res) => {
-  const envPasscode = process.env.ADMIN_PASSCODE?.trim();
-  if (envPasscode) {
-    res
-      .status(409)
-      .json({ error: 'Administrator passcode is configured via environment secrets.' });
-    return;
-  }
-
-  const existingAdmin = db
-    .prepare("SELECT uid FROM users WHERE role = 'super_admin' LIMIT 1")
-    .get();
-  if (existingAdmin) {
-    res
-      .status(409)
-      .json({ error: 'Administrator account has already been claimed.' });
-    return;
-  }
-
-  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
-  const password = typeof req.body?.password === 'string' ? req.body.password : '';
-  const department =
-    typeof req.body?.department === 'string' && req.body.department.trim()
-      ? req.body.department.trim().slice(0, 100)
-      : 'System Governance';
-
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
-    res.status(400).json({ error: 'Please provide a valid administrator email.' });
-    return;
-  }
-  if (password.length < 8 || password.length > 128) {
-    res.status(400).json({ error: 'Password must be between 8 and 128 characters.' });
-    return;
-  }
-
-  const existingEmail = db.prepare('SELECT uid FROM users WHERE email = ?').get(email);
-  if (existingEmail) {
-    res.status(409).json({ error: 'An account with this email already exists.' });
-    return;
-  }
-
-  const uid = makeId('usr');
-  const sid = makeId('ses');
-  const ts = nowIso();
-  const perms = DEFAULT_ROLES.super_admin.permissions;
-
-  db.prepare(
-    `INSERT INTO users (
-      uid, email, password_hash, role, permissions_json, status, department,
-      last_login_at, last_active_at, created_at, updated_at
-    ) VALUES (?, ?, ?, 'super_admin', ?, 'active', ?, ?, ?, ?, ?)`,
-  ).run(uid, email, hashPassword(password), JSON.stringify(perms), department, ts, ts, ts, ts);
-
-  db.prepare(
-    `INSERT INTO sessions (id, uid, role, status, device_summary, login_at, last_activity_at)
-     VALUES (?, ?, 'super_admin', 'online', ?, ?, ?)`,
-  ).run(sid, uid, getDeviceSummary(req.headers['user-agent']), ts, ts);
-
-  writeAuditLog({
-    actorUid: uid,
-    actorRole: 'super_admin',
-    actionType: 'ROLE_ASSIGNED',
-    resourceType: 'user',
-    resourceId: uid,
-    summary: 'Claimed initial System Administrator account during first-run setup',
-    newState: 'role=super_admin; status=active',
-    severity: 'warning',
-    userAgent: req.headers['user-agent'] || null,
-  });
-
-  writeAuditLog({
-    actorUid: uid,
-    actorRole: 'super_admin',
-    actionType: 'AUTH_LOGIN',
-    resourceType: 'auth',
-    resourceId: sid,
-    summary: `Authenticated administrator session established (${getDeviceSummary(req.headers['user-agent'])})`,
-    newState: 'role=super_admin; status=online',
-    severity: 'info',
-    userAgent: req.headers['user-agent'] || null,
-  });
-
-  broadcastEvent('sessions');
-  broadcastEvent('users');
-
-  const userRow = db.prepare('SELECT * FROM users WHERE uid = ?').get(uid) as unknown as DbUserRow;
-  res.status(201).json({
-    token: signToken(sid, uid),
-    sessionId: sid,
-    user: mapUser(userRow),
-  });
-});
-
-// Self-service student registration (strictly locked to 'student' role)
-app.post('/api/auth/register', (req, res) => {
-  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
-  const password = typeof req.body?.password === 'string' ? req.body.password : '';
-  const department =
-    typeof req.body?.department === 'string' && req.body.department.trim()
-      ? req.body.department.trim().slice(0, 100)
-      : 'General Student Body';
-
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
-    res.status(400).json({ error: 'Please provide a valid email address.' });
-    return;
-  }
-  if (password.length < 8 || password.length > 128) {
-    res.status(400).json({ error: 'Password must be between 8 and 128 characters.' });
-    return;
-  }
-
-  const existing = db.prepare('SELECT uid FROM users WHERE email = ?').get(email);
-  if (existing) {
-    res.status(409).json({ error: 'An account with this email is already registered.' });
-    return;
-  }
-
-  const roleRow = db
-    .prepare("SELECT permissions_json FROM roles WHERE id = 'student'")
-    .get() as { permissions_json: string } | undefined;
-  const studentPerms = roleRow
-    ? roleRow.permissions_json
-    : JSON.stringify(DEFAULT_ROLES.student.permissions);
-
-  const uid = makeId('usr');
-  const sid = makeId('ses');
-  const ts = nowIso();
-
-  db.prepare(
-    `INSERT INTO users (
-      uid, email, password_hash, role, permissions_json, status, department,
-      last_login_at, last_active_at, created_at, updated_at
-    ) VALUES (?, ?, ?, 'student', ?, 'active', ?, ?, ?, ?, ?)`,
-  ).run(uid, email, hashPassword(password), studentPerms, department, ts, ts, ts, ts);
-
-  db.prepare(
-    `INSERT INTO sessions (id, uid, role, status, device_summary, login_at, last_activity_at)
-     VALUES (?, ?, 'student', 'online', ?, ?, ?)`,
-  ).run(sid, uid, getDeviceSummary(req.headers['user-agent']), ts, ts);
-
-  writeAuditLog({
-    actorUid: uid,
-    actorRole: 'student',
-    actionType: 'AUTH_REGISTER',
-    resourceType: 'user',
-    resourceId: uid,
-    summary: `Registered new student account (${department})`,
-    newState: 'role=student; status=active',
-    severity: 'info',
-    userAgent: req.headers['user-agent'] || null,
-  });
-
-  writeAuditLog({
-    actorUid: uid,
-    actorRole: 'student',
-    actionType: 'AUTH_LOGIN',
-    resourceType: 'auth',
-    resourceId: sid,
-    summary: `Authenticated session established (${getDeviceSummary(req.headers['user-agent'])})`,
-    newState: 'role=student; status=online',
-    severity: 'info',
-    userAgent: req.headers['user-agent'] || null,
-  });
-
-  broadcastEvent('sessions');
-  broadcastEvent('users');
-
-  const userRow = db.prepare('SELECT * FROM users WHERE uid = ?').get(uid) as unknown as DbUserRow;
-  res.status(201).json({
-    token: signToken(sid, uid),
-    sessionId: sid,
-    user: mapUser(userRow),
-  });
-});
-
-// Login endpoint (supports password verification and ADMIN_PASSCODE override)
-app.post('/api/auth/login', (req, res) => {
-  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
-  const password = typeof req.body?.password === 'string' ? req.body.password : '';
-
-  if (!email || !password) {
-    res.status(400).json({ error: 'Email and password are required.' });
-    return;
-  }
-
-  let userRow = db.prepare('SELECT * FROM users WHERE email = ?').get(email) as
-    | DbUserRow
-    | undefined;
-
-  const envPasscode = process.env.ADMIN_PASSCODE?.trim();
-
-  // If ADMIN_PASSCODE is configured and matches input, grant or verify super_admin
-  if (envPasscode && verifyEnvPasscode(password, envPasscode)) {
-    const ts = nowIso();
-    if (!userRow) {
-      const uid = makeId('usr');
-      db.prepare(
-        `INSERT INTO users (
-          uid, email, password_hash, role, permissions_json, status, department,
-          last_login_at, last_active_at, created_at, updated_at
-        ) VALUES (?, ?, ?, 'super_admin', ?, 'active', 'System Governance', ?, ?, ?, ?)`,
-      ).run(
-        uid,
-        email,
-        hashPassword(password),
-        JSON.stringify(DEFAULT_ROLES.super_admin.permissions),
-        ts,
-        ts,
-        ts,
-        ts,
-      );
-      userRow = db.prepare('SELECT * FROM users WHERE uid = ?').get(uid) as unknown as DbUserRow;
-    } else if (userRow.role === 'super_admin') {
-      // Validated via configured ADMIN_PASSCODE override
-    } else {
-      res.status(401).json({ error: 'Invalid credentials.' });
-      return;
-    }
-  } else {
-    if (!userRow || !verifyPassword(password, userRow.password_hash)) {
-      res.status(401).json({ error: 'Invalid email or password.' });
-      return;
-    }
-  }
-
-  if (userRow.status === 'suspended') {
-    res.status(403).json({ error: 'This account is currently suspended.' });
-    return;
-  }
-
-  const ts = nowIso();
-  const sid = makeId('ses');
-  db.prepare(
-    'UPDATE users SET last_login_at = ?, last_active_at = ?, updated_at = ? WHERE uid = ?',
-  ).run(ts, ts, ts, userRow.uid);
-
-  db.prepare(
-    `INSERT INTO sessions (id, uid, role, status, device_summary, login_at, last_activity_at)
-     VALUES (?, ?, ?, 'online', ?, ?, ?)`,
-  ).run(sid, userRow.uid, userRow.role, getDeviceSummary(req.headers['user-agent']), ts, ts);
-
-  writeAuditLog({
-    actorUid: userRow.uid,
-    actorRole: userRow.role,
-    actionType: 'AUTH_LOGIN',
-    resourceType: 'auth',
-    resourceId: sid,
-    summary: `Authenticated session established (${getDeviceSummary(req.headers['user-agent'])})`,
-    newState: `role=${userRow.role}; status=online`,
-    severity: 'info',
-    userAgent: req.headers['user-agent'] || null,
-  });
-
-  broadcastEvent('sessions');
-
-  const updatedRow = db
+app.post('/api/workspace/switch-role', resolveActor, (req: WorkspaceRequest, res) => {
+  const prevActor = req.actorUser!;
+  const targetUid = typeof req.body?.uid === 'string' ? req.body.uid.trim() : '';
+  const targetRow = db
     .prepare('SELECT * FROM users WHERE uid = ?')
-    .get(userRow.uid) as unknown as DbUserRow;
+    .get(targetUid) as unknown as DbUserRow | undefined;
 
-  res.json({
-    token: signToken(sid, userRow.uid),
-    sessionId: sid,
-    user: mapUser(updatedRow),
-  });
-});
+  if (!targetRow) {
+    res.status(404).json({ error: 'Target account not found.' });
+    return;
+  }
 
-// Get current session profile
-app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
-  res.json({
-    user: req.authUser,
-    sessionId: req.sessionId,
-  });
-});
-
-// Security Logout
-app.post('/api/auth/logout', requireAuth, (req: AuthenticatedRequest, res) => {
-  const user = req.authUser!;
-  const sid = req.sessionId!;
-  const ts = nowIso();
-
-  db.prepare(
-    "UPDATE sessions SET status = 'logged_out', last_activity_at = ?, logout_at = ? WHERE id = ?",
-  ).run(ts, ts, sid);
-
+  const nextActor = mapUser(targetRow);
   writeAuditLog({
-    actorUid: user.uid,
-    actorRole: user.role,
-    actionType: 'AUTH_LOGOUT',
-    resourceType: 'auth',
-    resourceId: sid,
-    summary: 'User initiated security sign-out and closed active session',
-    previousState: 'status=online',
-    newState: 'status=logged_out',
+    actorUid: nextActor.uid,
+    actorRole: nextActor.role,
+    actionType: 'ROLE_CONTEXT_SWITCHED',
+    resourceType: 'access',
+    resourceId: nextActor.uid,
+    summary: `Switched active workspace role view to ${DEFAULT_ROLES[nextActor.role].label}`,
+    previousState: `role=${prevActor.role}`,
+    newState: `role=${nextActor.role}`,
     severity: 'info',
     userAgent: req.headers['user-agent'] || null,
   });
 
   broadcastEvent('sessions');
-  res.json({ ok: true });
+  res.json({ actor: nextActor });
 });
 
-// SSE Real-Time Monitoring Stream (authenticated via Bearer header in fetch)
-app.get('/api/stream', requireAuth, (req: AuthenticatedRequest, res) => {
+// SSE Real-Time Monitoring Stream
+app.get('/api/stream', resolveActor, (req: WorkspaceRequest, res) => {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
@@ -934,8 +669,8 @@ app.get('/api/stream', requireAuth, (req: AuthenticatedRequest, res) => {
 // ---------------------------------------------------------------------------
 // Complaints Routes (RBAC Enforced)
 // ---------------------------------------------------------------------------
-app.get('/api/complaints', requireAuth, (req: AuthenticatedRequest, res) => {
-  const user = req.authUser!;
+app.get('/api/complaints', resolveActor, (req: WorkspaceRequest, res) => {
+  const user = req.actorUser!;
   const canReadAll =
     user.role === 'super_admin' ||
     user.role === 'sas_officer' ||
@@ -956,8 +691,8 @@ app.get('/api/complaints', requireAuth, (req: AuthenticatedRequest, res) => {
   res.json({ complaints: rows.map(mapComplaint) });
 });
 
-app.post('/api/complaints', requireAuth, (req: AuthenticatedRequest, res) => {
-  const user = req.authUser!;
+app.post('/api/complaints', resolveActor, (req: WorkspaceRequest, res) => {
+  const user = req.actorUser!;
   if (!hasPerm(user, 'complaints:create')) {
     res.status(403).json({ error: 'Permission denied to submit concerns.' });
     return;
@@ -1053,8 +788,8 @@ app.post('/api/complaints', requireAuth, (req: AuthenticatedRequest, res) => {
   res.status(201).json({ complaint: mapComplaint(row) });
 });
 
-app.patch('/api/complaints/:id', requireAuth, (req: AuthenticatedRequest, res) => {
-  const user = req.authUser!;
+app.patch('/api/complaints/:id', resolveActor, (req: WorkspaceRequest, res) => {
+  const user = req.actorUser!;
   const id = String(req.params.id || '');
   const existing = db.prepare('SELECT * FROM complaints WHERE id = ?').get(id) as
     | Record<string, unknown>
@@ -1168,8 +903,8 @@ app.patch('/api/complaints/:id', requireAuth, (req: AuthenticatedRequest, res) =
   res.json({ complaint: mapComplaint(updated) });
 });
 
-app.delete('/api/complaints/:id', requireAuth, (req: AuthenticatedRequest, res) => {
-  const user = req.authUser!;
+app.delete('/api/complaints/:id', resolveActor, (req: WorkspaceRequest, res) => {
+  const user = req.actorUser!;
   if (user.role !== 'super_admin' && !hasPerm(user, 'complaints:delete')) {
     res.status(403).json({ error: 'Permission denied to delete records.' });
     return;
@@ -1206,8 +941,8 @@ app.delete('/api/complaints/:id', requireAuth, (req: AuthenticatedRequest, res) 
 // ---------------------------------------------------------------------------
 // Notifications Routes
 // ---------------------------------------------------------------------------
-app.get('/api/notifications', requireAuth, (req: AuthenticatedRequest, res) => {
-  const user = req.authUser!;
+app.get('/api/notifications', resolveActor, (req: WorkspaceRequest, res) => {
+  const user = req.actorUser!;
   const rows = db
     .prepare(
       'SELECT * FROM notifications WHERE recipient_uid = ? ORDER BY created_at DESC LIMIT 50',
@@ -1216,8 +951,8 @@ app.get('/api/notifications', requireAuth, (req: AuthenticatedRequest, res) => {
   res.json({ notifications: rows.map(mapNotification) });
 });
 
-app.patch('/api/notifications/:id/read', requireAuth, (req: AuthenticatedRequest, res) => {
-  const user = req.authUser!;
+app.patch('/api/notifications/:id/read', resolveActor, (req: WorkspaceRequest, res) => {
+  const user = req.actorUser!;
   const id = String(req.params.id || '');
   const existing = db
     .prepare('SELECT * FROM notifications WHERE id = ? AND recipient_uid = ?')
@@ -1237,8 +972,8 @@ app.patch('/api/notifications/:id/read', requireAuth, (req: AuthenticatedRequest
 // ---------------------------------------------------------------------------
 // Audit Logs Routes (Immutable)
 // ---------------------------------------------------------------------------
-app.get('/api/audit-logs', requireAuth, (req: AuthenticatedRequest, res) => {
-  const user = req.authUser!;
+app.get('/api/audit-logs', resolveActor, (req: WorkspaceRequest, res) => {
+  const user = req.actorUser!;
   const canReadAll =
     user.role === 'super_admin' ||
     user.role === 'auditor' ||
@@ -1257,8 +992,8 @@ app.get('/api/audit-logs', requireAuth, (req: AuthenticatedRequest, res) => {
   res.json({ logs: rows.map(mapAudit) });
 });
 
-app.post('/api/audit-logs/export-event', requireAuth, (req: AuthenticatedRequest, res) => {
-  const user = req.authUser!;
+app.post('/api/audit-logs/export-event', resolveActor, (req: WorkspaceRequest, res) => {
+  const user = req.actorUser!;
   const resourceId =
     typeof req.body?.resourceId === 'string'
       ? req.body.resourceId.slice(0, 64)
@@ -1283,10 +1018,10 @@ app.post('/api/audit-logs/export-event', requireAuth, (req: AuthenticatedRequest
 });
 
 // ---------------------------------------------------------------------------
-// Sessions Monitoring Routes
+// Activity Sessions Monitoring Routes
 // ---------------------------------------------------------------------------
-app.get('/api/sessions', requireAuth, (req: AuthenticatedRequest, res) => {
-  const user = req.authUser!;
+app.get('/api/sessions', resolveActor, (req: WorkspaceRequest, res) => {
+  const user = req.actorUser!;
   const canViewAll =
     user.role === 'super_admin' ||
     user.role === 'auditor' ||
@@ -1308,8 +1043,8 @@ app.get('/api/sessions', requireAuth, (req: AuthenticatedRequest, res) => {
 // ---------------------------------------------------------------------------
 // Admin RBAC & Data Permissions Management Routes
 // ---------------------------------------------------------------------------
-app.get('/api/admin/users', requireAuth, (req: AuthenticatedRequest, res) => {
-  const user = req.authUser!;
+app.get('/api/admin/users', resolveActor, (req: WorkspaceRequest, res) => {
+  const user = req.actorUser!;
   if (
     user.role !== 'super_admin' &&
     user.role !== 'auditor' &&
@@ -1320,12 +1055,79 @@ app.get('/api/admin/users', requireAuth, (req: AuthenticatedRequest, res) => {
   }
 
   const rows = db
-    .prepare('SELECT * FROM users ORDER BY created_at DESC LIMIT 100')
+    .prepare('SELECT * FROM users ORDER BY created_at ASC LIMIT 100')
     .all() as unknown as DbUserRow[];
   res.json({ users: rows.map(mapUser) });
 });
 
-app.get('/api/admin/roles', requireAuth, (_req, res) => {
+app.post('/api/admin/users', resolveActor, (req: WorkspaceRequest, res) => {
+  const actor = req.actorUser!;
+  if (actor.role !== 'super_admin' && !hasPerm(actor, 'users:manage_roles')) {
+    res.status(403).json({ error: 'Permission denied to add user accounts.' });
+    return;
+  }
+
+  const email =
+    typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  const role = VALID_ROLES.includes(req.body?.role)
+    ? (req.body.role as RoleId)
+    : 'student';
+  const department =
+    typeof req.body?.department === 'string' && req.body.department.trim()
+      ? req.body.department.trim().slice(0, 100)
+      : 'General Student Body';
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+    res.status(400).json({ error: 'Please provide a valid institutional email.' });
+    return;
+  }
+  if (role === 'super_admin' && actor.role !== 'super_admin') {
+    res.status(403).json({ error: 'Only System Administrators can create super_admin accounts.' });
+    return;
+  }
+
+  const existing = db.prepare('SELECT uid FROM users WHERE email = ?').get(email);
+  if (existing) {
+    res.status(409).json({ error: 'An account with this email already exists.' });
+    return;
+  }
+
+  const roleTemplate = db
+    .prepare('SELECT permissions_json FROM roles WHERE id = ?')
+    .get(role) as { permissions_json: string } | undefined;
+  const permsJson = roleTemplate
+    ? roleTemplate.permissions_json
+    : JSON.stringify(DEFAULT_ROLES[role].permissions);
+
+  const uid = makeId('usr');
+  const ts = nowIso();
+  db.prepare(
+    `INSERT INTO users (
+      uid, email, password_hash, role, permissions_json, status, department,
+      last_login_at, last_active_at, created_at, updated_at
+    ) VALUES (?, ?, '', ?, ?, 'active', ?, ?, ?, ?, ?)`,
+  ).run(uid, email, role, permsJson, department, ts, ts, ts, ts);
+
+  writeAuditLog({
+    actorUid: actor.uid,
+    actorRole: actor.role,
+    actionType: 'ROLE_ASSIGNED',
+    resourceType: 'user',
+    resourceId: uid,
+    summary: `Provisioned account ${email} with role ${DEFAULT_ROLES[role].label}`,
+    newState: `role=${role}; dept=${department}`,
+    severity: role === 'super_admin' ? 'critical' : 'info',
+    userAgent: req.headers['user-agent'] || null,
+  });
+
+  broadcastEvent('users');
+  const created = db
+    .prepare('SELECT * FROM users WHERE uid = ?')
+    .get(uid) as unknown as DbUserRow;
+  res.status(201).json({ user: mapUser(created) });
+});
+
+app.get('/api/admin/roles', resolveActor, (_req, res) => {
   const rows = db.prepare('SELECT * FROM roles').all() as Record<string, unknown>[];
   const roles = rows.map((r) => ({
     id: String(r.id) as RoleId,
@@ -1338,8 +1140,8 @@ app.get('/api/admin/roles', requireAuth, (_req, res) => {
   res.json({ roles });
 });
 
-app.put('/api/admin/roles/:roleId', requireAuth, (req: AuthenticatedRequest, res) => {
-  const user = req.authUser!;
+app.put('/api/admin/roles/:roleId', resolveActor, (req: WorkspaceRequest, res) => {
+  const user = req.actorUser!;
   if (user.role !== 'super_admin') {
     res.status(403).json({ error: 'Only System Administrators can edit role templates.' });
     return;
@@ -1352,8 +1154,9 @@ app.put('/api/admin/roles/:roleId', requireAuth, (req: AuthenticatedRequest, res
   }
 
   const rawPerms = Array.isArray(req.body?.permissions) ? req.body.permissions : [];
-  const filteredPerms = rawPerms.filter((p: unknown): p is PermissionKey =>
-    typeof p === 'string' && VALID_PERMISSIONS.includes(p as PermissionKey),
+  const filteredPerms = rawPerms.filter(
+    (p: unknown): p is PermissionKey =>
+      typeof p === 'string' && VALID_PERMISSIONS.includes(p as PermissionKey),
   );
 
   const ts = nowIso();
@@ -1377,8 +1180,8 @@ app.put('/api/admin/roles/:roleId', requireAuth, (req: AuthenticatedRequest, res
   res.json({ ok: true, permissions: filteredPerms });
 });
 
-app.patch('/api/admin/users/:uid', requireAuth, (req: AuthenticatedRequest, res) => {
-  const actor = req.authUser!;
+app.patch('/api/admin/users/:uid', resolveActor, (req: WorkspaceRequest, res) => {
+  const actor = req.actorUser!;
   const targetUid = String(req.params.uid || '');
 
   const canManageRoles = actor.role === 'super_admin' || hasPerm(actor, 'users:manage_roles');
@@ -1390,9 +1193,9 @@ app.patch('/api/admin/users/:uid', requireAuth, (req: AuthenticatedRequest, res)
     return;
   }
 
-  const targetRow = db.prepare('SELECT * FROM users WHERE uid = ?').get(targetUid) as
-    | DbUserRow
-    | undefined;
+  const targetRow = db
+    .prepare('SELECT * FROM users WHERE uid = ?')
+    .get(targetUid) as unknown as DbUserRow | undefined;
   if (!targetRow) {
     res.status(404).json({ error: 'Target user not found.' });
     return;
@@ -1401,7 +1204,6 @@ app.patch('/api/admin/users/:uid', requireAuth, (req: AuthenticatedRequest, res)
   const ts = nowIso();
   const prevUser = mapUser(targetRow);
 
-  // Role or status updates
   if (typeof req.body?.role === 'string') {
     if (!canManageRoles || targetUid === actor.uid) {
       res.status(403).json({ error: 'Cannot alter role for this account.' });
@@ -1439,7 +1241,7 @@ app.patch('/api/admin/users/:uid', requireAuth, (req: AuthenticatedRequest, res)
       actionType: 'ROLE_ASSIGNED',
       resourceType: 'user',
       resourceId: targetUid,
-      summary: `Assigned role ${DEFAULT_ROLES[nextRole].label} to account ${targetUid.slice(0, 8)}`,
+      summary: `Assigned role ${DEFAULT_ROLES[nextRole].label} to account ${targetUid.slice(0, 12)}`,
       previousState: `role=${prevUser.role}`,
       newState: `role=${nextRole}`,
       severity: nextRole === 'super_admin' ? 'critical' : 'warning',
@@ -1461,8 +1263,8 @@ app.patch('/api/admin/users/:uid', requireAuth, (req: AuthenticatedRequest, res)
 
     if (nextStatus === 'suspended') {
       db.prepare(
-        "UPDATE sessions SET status = 'logged_out', logout_at = ? WHERE uid = ? AND status = 'online'",
-      ).run(ts, targetUid);
+        "UPDATE sessions SET status = 'idle' WHERE uid = ? AND status = 'online'",
+      ).run(targetUid);
     }
 
     writeAuditLog({
@@ -1471,7 +1273,7 @@ app.patch('/api/admin/users/:uid', requireAuth, (req: AuthenticatedRequest, res)
       actionType: 'USER_STATUS_CHANGED',
       resourceType: 'user',
       resourceId: targetUid,
-      summary: `Changed account status for ${targetUid.slice(0, 8)} to ${nextStatus}`,
+      summary: `Changed account status for ${targetUid.slice(0, 12)} to ${nextStatus}`,
       previousState: `status=${prevUser.status}`,
       newState: `status=${nextStatus}`,
       severity: nextStatus === 'suspended' ? 'critical' : 'warning',
@@ -1503,7 +1305,7 @@ app.patch('/api/admin/users/:uid', requireAuth, (req: AuthenticatedRequest, res)
       actionType: 'PERMISSION_UPDATED',
       resourceType: 'user',
       resourceId: targetUid,
-      summary: `Updated granular permissions (${filteredPerms.length} keys) for account ${targetUid.slice(0, 8)}`,
+      summary: `Updated granular permissions (${filteredPerms.length} keys) for account ${targetUid.slice(0, 12)}`,
       previousState: `perms=${prevUser.permissions.length}`,
       newState: `perms=${filteredPerms.length}; dept=${nextDept}`,
       severity: 'warning',
@@ -1514,13 +1316,15 @@ app.patch('/api/admin/users/:uid', requireAuth, (req: AuthenticatedRequest, res)
   broadcastEvent('users');
   broadcastEvent('sessions');
 
-  const updated = db.prepare('SELECT * FROM users WHERE uid = ?').get(targetUid) as unknown as DbUserRow;
+  const updated = db
+    .prepare('SELECT * FROM users WHERE uid = ?')
+    .get(targetUid) as unknown as DbUserRow;
   res.json({ user: mapUser(updated) });
 });
 
 // Explicit Admin Sample Dataset Initialization (no personal names)
-app.post('/api/admin/seed', requireAuth, (req: AuthenticatedRequest, res) => {
-  const user = req.authUser!;
+app.post('/api/admin/seed', resolveActor, (req: WorkspaceRequest, res) => {
+  const user = req.actorUser!;
   if (user.role !== 'super_admin') {
     res.status(403).json({ error: 'Only System Administrators can seed sample records.' });
     return;
@@ -1600,7 +1404,7 @@ app.post('/api/admin/seed', requireAuth, (req: AuthenticatedRequest, res) => {
     insertStmt.run(
       id,
       refCode,
-      user.uid,
+      'acct_student_01',
       s.title,
       s.description,
       s.category,

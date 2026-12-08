@@ -119,9 +119,9 @@ export function AnalyticsDashboard({
   const activityBuckets = useMemo(() => {
     const groups = [
       {
-        label: 'Auth & Sessions',
+        label: 'Access & Sessions',
         count: auditLogs.filter(
-          (l) => l.resourceType === 'auth' || l.resourceType === 'session',
+          (l) => l.resourceType === 'access' || l.resourceType === 'session',
         ).length,
         color: '#1D4ED8',
       },
@@ -478,7 +478,7 @@ export function AnalyticsDashboard({
                         ses.status === 'online' ? 'text-emerald-700' : 'text-slate-500'
                       }`}
                     >
-                      {ses.status === 'online' ? 'Online' : 'Logged Out'}
+                      {ses.status === 'online' ? 'Online' : 'Idle'}
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">

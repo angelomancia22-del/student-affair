@@ -1,11 +1,11 @@
-let inMemoryToken: string | null = null;
+let activeActorUid = 'acct_sys_admin';
 
-export function setAuthToken(token: string | null) {
-  inMemoryToken = token;
+export function setActorUid(uid: string) {
+  activeActorUid = uid;
 }
 
-export function getAuthToken(): string | null {
-  return inMemoryToken;
+export function getActorUid(): string {
+  return activeActorUid;
 }
 
 export async function apiFetch<T>(
@@ -16,8 +16,8 @@ export async function apiFetch<T>(
   if (!headers.has('Content-Type') && options.body) {
     headers.set('Content-Type', 'application/json');
   }
-  if (inMemoryToken) {
-    headers.set('Authorization', `Bearer ${inMemoryToken}`);
+  if (activeActorUid) {
+    headers.set('x-actor-uid', activeActorUid);
   }
 
   const res = await fetch(path, {
@@ -36,25 +36,17 @@ export async function apiFetch<T>(
   return data as T;
 }
 
-export function subscribeToStream(
-  onUpdate: (topic: string) => void,
-  onUnauthorized?: () => void,
-): () => void {
+export function subscribeToStream(onUpdate: (topic: string) => void): () => void {
   const controller = new AbortController();
   let stopped = false;
 
   async function connect() {
-    while (!stopped && inMemoryToken) {
+    while (!stopped) {
       try {
         const res = await fetch('/api/stream', {
-          headers: { Authorization: `Bearer ${inMemoryToken}` },
+          headers: activeActorUid ? { 'x-actor-uid': activeActorUid } : undefined,
           signal: controller.signal,
         });
-
-        if (res.status === 401 || res.status === 403) {
-          onUnauthorized?.();
-          return;
-        }
 
         if (!res.ok || !res.body) {
           await new Promise((r) => setTimeout(r, 3000));

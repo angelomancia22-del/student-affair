@@ -41,9 +41,8 @@ export type ComplaintStatus =
   | 'Closed';
 
 export type AuditActionType =
-  | 'AUTH_LOGIN'
-  | 'AUTH_LOGOUT'
-  | 'AUTH_REGISTER'
+  | 'WORKSPACE_SESSION_ACTIVE'
+  | 'ROLE_CONTEXT_SWITCHED'
   | 'COMPLAINT_CREATED'
   | 'COMPLAINT_UPDATED'
   | 'COMPLAINT_STATUS_CHANGED'
@@ -55,7 +54,7 @@ export type AuditActionType =
   | 'NOTIFICATION_READ';
 
 export type AuditResourceType =
-  | 'auth'
+  | 'access'
   | 'user'
   | 'role'
   | 'complaint'
@@ -72,7 +71,6 @@ export interface UserProfile {
   permissions: PermissionKey[];
   status: AccountStatus;
   department: string;
-  lastLoginAt?: string | null;
   lastActiveAt?: string | null;
   createdAt: string;
   updatedAt: string;
@@ -136,11 +134,10 @@ export interface UserSessionRecord {
   id: string;
   uid: string;
   role: RoleId;
-  status: 'online' | 'logged_out';
+  status: 'online' | 'idle';
   deviceSummary: string;
-  loginAt: string;
+  startedAt: string;
   lastActivityAt: string;
-  logoutAt?: string | null;
 }
 
 export const ALL_PERMISSIONS: {
